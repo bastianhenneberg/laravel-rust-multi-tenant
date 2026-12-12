@@ -3,13 +3,15 @@
 //!
 //! | Wish | Stand-in | Used from |
 //! | --- | --- | --- |
-//! | F1 Global job middleware | one worker per tenant (next step) | `tenants:work` |
-//! | F2 Migration sets per connection | central migrations only outside a tenant (next step) | the provider |
-//! | F3 Scheduled tasks once per scope | one scheduler per tenant (next step) | `tenants:work` |
-//! | F4 Scoped URL root outside a request | the tenant's worker runs with its `APP_URL` (next step) | `tenants:work` |
+//! | F1 Global job middleware | [`tenant_processes`]: a worker per tenant with jobs due | the provider, `tenants:work` |
+//! | F2 Migration sets per connection | [`migration_sets`]: central migrations only outside a tenant | the provider |
+//! | F3 Scheduled tasks once per scope | [`tenant_processes`]: `schedule:run` per tenant | `tenants:schedule` |
+//! | F4 Scoped URL root outside a request | [`tenant_processes`]: a tenant's process runs with its `APP_URL` | the same |
 //! | F5 `refresh_database` for more connections | tenant databases migrated before the tests (next step) | `testing` |
 //! | F6 Trusted hosts decided at run time | [`trusted_hosts`] | the provider |
 //! | F7 Scoped key prefix for Redis stores | [`redis_prefix`] | the store checks |
 
+pub(crate) mod migration_sets;
 pub(crate) mod redis_prefix;
+pub(crate) mod tenant_processes;
 pub(crate) mod trusted_hosts;

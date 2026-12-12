@@ -31,6 +31,9 @@ mod tenant;
 
 use std::sync::OnceLock;
 
+use std::ffi::OsString;
+
+use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
@@ -48,6 +51,7 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 pub struct TenancyServiceProvider {
     central_hosts: Vec<String>,
     pool_size: Option<u32>,
+    program: Vec<OsString>,
     fault: OnceLock<String>,
 }
 
@@ -74,6 +78,14 @@ impl TenancyServiceProvider {
         self
     }
 
+    /// The program, with its first arguments, that `tenants:work`, `tenants:schedule` and `tenants:migrate` start for a
+    /// tenant, followed by the command; the running program itself unless set, as a wrapper or a test needs.
+    #[must_use]
+    pub fn program(mut self, command: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
+        self.program = command.into_iter().map(Into::into).collect();
+        self
+    }
+
     fn settings(&self, app: &Registrar) -> Settings {
         let config = app.config();
         let central = config.database.default.clone();
@@ -91,6 +103,10 @@ impl TenancyServiceProvider {
             pool_size: self.pool_size.unwrap_or(Settings::default().pool_size),
             base: config.database.connections.get(&central).cloned(),
             central,
+            process_tenant: config
+                .section::<framework_gaps::tenant_processes::TenantProcess>()
+                .tenant(),
+            program: self.program.clone(),
         }
     }
 
@@ -104,6 +120,9 @@ impl TenancyServiceProvider {
         };
         if let Some(fault) = connection::central_fault(&base.source) {
             return Some(fault);
+        }
+        if base.write.is_some() || base.read.is_some() {
+            return Some("tenants have no replicas: leave `DB_READ_HOSTS` and `DB_WRITE_URL` unset".to_owned());
         }
         if let Some(host) = settings
             .central_hosts
@@ -125,20 +144,35 @@ impl TenancyServiceProvider {
 }
 
 impl ServiceProvider for TenancyServiceProvider {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.discover(env!("CARGO_CRATE_NAME"), env);
+    }
+
     fn register(&self, app: &mut Registrar) {
         let settings = self.settings(app);
         if let Some(fault) = Self::fault(&settings, app) {
             let _ = self.fault.set(fault);
         }
+        let in_tenant_process = settings.process_tenant.is_some();
         app.instance(settings);
-        app.migrations().add(migrations());
-        framework_gaps::trusted_hosts::replace(app);
-        app.middleware().prepend(identify::IdentifyTenant);
+        framework_gaps::migration_sets::add_central(app, in_tenant_process);
+        if !in_tenant_process {
+            app.discover(env!("CARGO_CRATE_NAME"));
+            framework_gaps::trusted_hosts::replace(app);
+            app.middleware().prepend(identify::IdentifyTenant);
+        }
     }
 
     fn boot(&self, _: &Container) -> impl Future<Output = laravel::Result<()>> + Send {
-        std::future::ready(self.fault.get().map_or(Ok(()), |fault| {
-            Err(laravel::abort_with(500, format!("tenancy: {fault}")))
-        }))
+        let fault = self.fault.get().cloned();
+        async move {
+            if let Some(fault) = fault {
+                return Err(laravel::abort_with(500, format!("tenancy: {fault}")));
+            }
+            if laravel::resolve::<Settings>().await?.process_tenant.is_none() {
+                framework_gaps::tenant_processes::mark_queued_jobs();
+            }
+            Ok(())
+        }
     }
 }

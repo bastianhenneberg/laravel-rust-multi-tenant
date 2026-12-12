@@ -29,6 +29,8 @@ pub struct Tenant {
     /// The role's password, encrypted with the application's key.
     #[serde(skip)]
     pub db_password: Encrypted<String>,
+    /// Since when a job waits in its database for a worker, as `tenants:work` reads it.
+    pub work_requested_at: Option<Timestamp>,
     /// When it was made.
     pub created_at: Option<Timestamp>,
     /// When it last changed.
@@ -103,6 +105,25 @@ impl Tenant {
                 )
                 .first()
                 .await
+        })
+        .await
+    }
+
+    /// The host the tenant's links point to: its primary verified host, or another verified one.
+    ///
+    /// # Errors
+    ///
+    /// When the central database can't be read.
+    pub async fn primary_host(&self) -> laravel::Result<Option<String>> {
+        let id = self.id;
+        central(async move {
+            Ok(TenantDomain::query()
+                .filter(TenantDomain::tenant_id.eq(id) & !TenantDomain::verified_at.is_null())
+                .order_by(TenantDomain::is_primary.desc())
+                .order_by(TenantDomain::id.asc())
+                .first()
+                .await?
+                .map(|domain| domain.host))
         })
         .await
     }

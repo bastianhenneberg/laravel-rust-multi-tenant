@@ -60,6 +60,72 @@ pub fn in_production() -> Application {
         .create()
 }
 
+/// The application of the process tests, on a central database of its own that `processes::Central` makes: their
+/// tenants' processes read what the test wrote, so nothing may stay in a test's transaction. Its tenants' processes are
+/// this test program again, which runs `processes::child` with the command.
+pub fn with_processes() -> Application {
+    let url = std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL");
+    let base = url.rsplit_once('/').expect("DATABASE_URL names a database").0;
+    let program = std::env::current_exe().expect("the test program has a path");
+    processes(move || {
+        TenancyServiceProvider::new().program([
+            "sh".into(),
+            "-c".into(),
+            r#"TENANCY_TEST_COMMAND="$*" exec "$0" --exact processes::child --nocapture --test-threads=1"#.into(),
+            program.clone().into_os_string(),
+        ])
+    })
+    .with_env("DATABASE_URL", format!("{base}/{}", process_database()))
+    .create()
+}
+
+/// A central database name of [`with_processes`] for each test, as their tests run at once.
+fn process_database() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    format!(
+        "tenancy_test_{}_{}_processes",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// The application in a tenant's process: the environment that `tenants:work` gave it wins over the tests' own.
+pub fn tenant_process() -> Application {
+    let mut builder = processes(TenancyServiceProvider::new);
+    if let Ok(app_url) = std::env::var("APP_URL") {
+        builder = builder.with_env("APP_URL", app_url);
+    }
+    builder.create()
+}
+
+fn processes(provider: impl Fn() -> TenancyServiceProvider + 'static) -> ApplicationBuilder {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_migrations(migrations())
+        .with_providers(move |providers| {
+            providers.add(provider());
+        })
+        .with_schedule(|schedule, _| {
+            schedule.call(note_the_minute).every_minute();
+        })
+        .with_envs([
+            ("APP_URL", "http://central.test"),
+            ("CACHE_STORE", "database"),
+            ("SESSION_DRIVER", "database"),
+            ("QUEUE_CONNECTION", "database"),
+            ("FEATURE_STORE", "database"),
+            ("WORKFLOW_STORE", "database"),
+        ])
+}
+
+/// What a tenant's scheduled task notes: who it ran as.
+async fn note_the_minute() -> laravel::Result<()> {
+    let slug = laravel_rust_tenancy::current().map_or_default(|tenant| tenant.slug);
+    let body = format!("scheduled for {slug}");
+    db::query!("INSERT INTO notes (body) VALUES ({body})").insert().await?;
+    Ok(())
+}
+
 /// Who the request runs as, and the note in the database it reads.
 async fn whoami() -> laravel::Result<Json<Value>> {
     let Some(tenant) = laravel_rust_tenancy::current() else {

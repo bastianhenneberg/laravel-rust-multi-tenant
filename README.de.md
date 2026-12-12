@@ -100,6 +100,22 @@ if let Some(tenant) = current() {
 
 `current()` nennt den Mandanten nur, solange seine Verbindung die Standardverbindung ist: Code, der den Scope verlassen hat, sieht keinen. Arbeit als ein Mandant innerhalb eines anderen kehrt an ihrem Ende zum äußeren Mandanten zurück. Nach einem neuen Passwort verwirft `forget(tenant.id)` die Verbindung des Mandanten; die nächste Anfrage baut sie neu.
 
+## Jobs, Planer und Migrationen
+
+Die Jobs, geplanten Aufgaben und Migrationen eines Mandanten laufen in einem eigenen Prozess: der Anwendung, neu gestartet mit der Datenbank des Mandanten als `DATABASE_URL`, seinem primären Host in `APP_URL` und seiner ID in `TENANCY_TENANT`. Darin ist die Standardverbindung die des Mandanten, Links zeigen auf seinen Host, und `current()` nennt ihn. Drei Befehle starten diese Prozesse; die ersten beiden laufen als Dienste neben `queue:work` und `schedule:work` der Anwendung, die weiter die zentrale Arbeit tun:
+
+| Befehl | Tut |
+| --- | --- |
+| `tenants:work [--processes 4]` | Startet `queue:work --stop-when-empty` für jeden Mandanten mit fälligen Jobs, höchstens `--processes` zugleich, einen je Mandant |
+| `tenants:schedule [--processes 4]` | Einmal je Minute `schedule:run` für jeden aktiven Mandanten, über die Minute verteilt |
+| `tenants:migrate [--tenant acme]` | `migrate --force` für jeden aktiven Mandanten, nacheinander; hält beim ersten Fehler an |
+
+Kein Prozess und keine Verbindung wartet je Mandant. Ein als Mandant eingereihter Job vermerkt die Zeit in der zentralen Zeile des Mandanten, und `tenants:work` liest diese Spalte einmal je Sekunde mit einer Abfrage. Endet der Worker eines Mandanten, kommt die Fälligkeit seines nächsten verzögerten Jobs zurück in die Spalte.
+
+Verbindungen höchstens, bei `T` Mandanten mit Anfragen in der letzten Minute: `T × pool_size` für Anfragen (je 3, wenn nicht gesetzt, nach einer Minute ohne Nutzung geschlossen), dazu eine je Prozess von `tenants:work` und `tenants:schedule`, dazu die zentralen Pools. Mit den Voreinstellungen und 30 aktiven Mandanten sind das 98 neben den zentralen Pools, etwa PostgreSQLs Standard `max_connections` von 100: vorher anheben oder PgBouncer davorsetzen.
+
+Die Datenbank eines Mandanten bekommt die Migrationen der Anwendung, nicht die zentralen Tabellen des Pakets. Der Prozess des Mandanten liest das Passwort der Rolle aus `DATABASE_URL` in seiner Umgebung, die nur derselbe Benutzer lesen kann, wie er auch `APP_KEY` lesen kann.
+
 ## Lücken im Framework
 
 Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Paket überbrückt jede Lücke in einer Datei unter `src/framework_gaps/`, die sagt, was sie ersetzt, sobald das Framework es kann:
@@ -108,6 +124,10 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 | --- | --- |
 | Vertraute Hosts zur Laufzeit entscheiden | `TrustHosts` durch die Prüfung des Pakets ersetzt |
 | Ein Schlüssel-Präfix je Mandant für Redis | Redis-Speicher mit Mandanten verweigert |
+| Jobs laufen mit Verbindung und Host ihres Mandanten | `tenants:work` startet einen Worker je Mandant |
+| Geplante Aufgaben einmal je Mandant | `tenants:schedule` startet den Planer je Mandant |
+| Die URL-Basis außerhalb einer Anfrage | der Prozess eines Mandanten läuft mit seinem Host in `APP_URL` |
+| Migrationen für eine Verbindung | im Prozess eines Mandanten fehlen die zentralen Tabellen |
 
 ## Grenzen
 
@@ -116,7 +136,8 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 - Die Verbindung eines Mandanten übernimmt aus der zentralen URL nur, wie der Server sicher zu erreichen ist (`sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`), und keine der ersten Anweisungen der zentralen Verbindung (`init_sql`).
 - Das Passwort der Rolle ist mit dem Schlüssel der Anwendung verschlüsselt. Nach einem neuen Schlüssel den alten in `APP_PREVIOUS_KEYS` behalten, bis jeder Mandant neu gespeichert ist.
 - Nur PostgreSQL: Ein Mandant ist eine Datenbank und eine Rolle auf dem Server der zentralen Verbindung.
-- Jobs, geplante Aufgaben und Migrationen je Mandant kommen in den nächsten Versionen. Bis dahin aus der Anfrage eines Mandanten nichts in eine andere Queue als `sync` schicken.
+- Nur Jobs auf der Standard-Queue-Verbindung vermerken ihren Mandanten für `tenants:work`; ein Job, der per Name an eine andere geht, wartet auf den nächsten Worker des Mandanten.
+- Der Prozess eines Mandanten braucht die zentrale Verbindung als `DATABASE_URL`, nicht als getypte Optionen. Andere Verbindungen, die die Anwendung benennt, bleiben wie konfiguriert, auch im Prozess eines Mandanten.
 - `Tenant::query()` selbst läuft auf der Verbindung, die dort Standard ist, wo es aufgerufen wird; `Tenant::serving` und `Tenant::find_central` lesen immer die zentrale Datenbank.
 
 ## Entwickeln

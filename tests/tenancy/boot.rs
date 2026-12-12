@@ -65,6 +65,11 @@ async fn a_store_tenants_would_share_stops_the_boot() {
             "the workflow store `database` names a connection",
         ),
         (&[("SESSION_DOMAIN", ".example.test")], "leave `SESSION_DOMAIN` unset"),
+        (&[("DB_READ_HOSTS", "replica:5432")], "tenants have no replicas"),
+        (
+            &[("DB_WRITE_URL", "postgres://primary/app")],
+            "tenants have no replicas",
+        ),
         (
             &[
                 ("BROADCAST_CONNECTION", "reverb"),

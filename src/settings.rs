@@ -1,6 +1,10 @@
 //! What the application chose, and what the package read from its configuration at start.
 
+use std::ffi::OsString;
+
 use laravel::config::database::ConnectionConfig;
+
+use crate::CurrentTenant;
 
 /// The package's settings, an instance in the container.
 #[derive(Debug, Clone)]
@@ -13,6 +17,10 @@ pub(crate) struct Settings {
     pub(crate) central: String,
     /// The central connection's configuration, which a tenant's connection copies with its own database and role.
     pub(crate) base: Option<ConnectionConfig>,
+    /// The tenant this process runs for, when `tenants:work` started it; then the default connection is the tenant's.
+    pub(crate) process_tenant: Option<CurrentTenant>,
+    /// The program and its first arguments that a tenant's process runs; this program itself unless set.
+    pub(crate) program: Vec<OsString>,
 }
 
 impl Default for Settings {
@@ -22,6 +30,8 @@ impl Default for Settings {
             pool_size: 3,
             central: String::new(),
             base: None,
+            process_tenant: None,
+            program: Vec::new(),
         }
     }
 }

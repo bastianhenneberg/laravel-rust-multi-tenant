@@ -12,6 +12,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.string("db_username").length(63).unique();
             // Encrypted with the application's key, so a copy of the central database alone opens no tenant's.
             table.text("db_password");
+            // Set when a job was queued in the tenant's database, so `tenants:work` starts a worker for it without asking
+            // every tenant's database.
+            table.timestamp("work_requested_at").nullable();
             table.timestamps();
 
             table.check(

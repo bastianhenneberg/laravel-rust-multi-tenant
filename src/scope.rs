@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Tenant;
 use crate::connection::{connection_name, register};
+use crate::framework_gaps::tenant_processes::TenantProcess;
 use crate::settings::Settings;
 
 /// The context key of the tenant whose work runs, visible in the log.
@@ -87,10 +88,19 @@ fn mark(tenant: Option<&CurrentTenant>) {
 ///
 /// Fails closed: the tenant counts only while its connection is the default one, so code that left the scope, such as
 /// a raw Tokio task, sees none.
+///
+/// In a process `tenants:work`, `tenants:schedule` or `tenants:migrate` started for a tenant, it is that tenant while
+/// the default connection is the configured one, which is the tenant's there.
 #[must_use]
 pub fn current() -> Option<CurrentTenant> {
+    let default = db::manager().default_connection_name();
+    let config = laravel::config();
+    // A job carries the context it was queued in, so the process's own tenant decides there.
+    if let Some(tenant) = config.section::<TenantProcess>().tenant() {
+        return (default == config.database.default).then_some(tenant);
+    }
     let current: CurrentTenant = laravel::context::get_hidden(CURRENT)?;
-    (db::manager().default_connection_name() == connection_name(current.id)).then_some(current)
+    (default == connection_name(current.id)).then_some(current)
 }
 
 /// Runs `work` on the central connection, also inside a tenant's scope.

@@ -38,6 +38,17 @@ pub fn forget(tenant_id: i64) {
     db::manager().remove_connection(&connection_name(tenant_id));
 }
 
+/// The tenant's connection as a URL, for a process of its own.
+pub(crate) fn url_for(tenant: &Tenant, settings: &Settings) -> laravel::Result<String> {
+    match config_for(tenant, settings)?.source {
+        Source::Url(url) => Ok(url),
+        _ => Err(laravel::abort_with(
+            500,
+            "a tenant's process needs the default connection as `DATABASE_URL`",
+        )),
+    }
+}
+
 fn config_for(tenant: &Tenant, settings: &Settings) -> laravel::Result<ConnectionConfig> {
     let base = settings
         .base

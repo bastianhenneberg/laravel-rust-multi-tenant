@@ -12,3 +12,7 @@ All notable changes to this crate are documented here. The format follows
   cookie or broadcast channels, or where the central URL would override a tenant's role.
 - `run` and `current`: work run as a tenant, on its database with its role.
 - `Tenant`, `TenantDomain`, `TenantStatus` and `DomainKind`; `connection_name` and `forget`.
+- `tenants:work`, `tenants:schedule` and `tenants:migrate`: a tenant's jobs, scheduled tasks and migrations, each in a
+  process of the application started for the tenant. A job queued as a tenant marks it in the central database, so no
+  process or connection waits per tenant. `TenancyServiceProvider::program` names the program they start.
+- `Tenant::primary_host`, and `current` in a tenant's process.
