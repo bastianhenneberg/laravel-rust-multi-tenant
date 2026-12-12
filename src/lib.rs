@@ -108,7 +108,7 @@ impl TenancyServiceProvider {
         if let Some(host) = settings
             .central_hosts
             .iter()
-            .find(|host| host.contains(':') || host.ends_with('.'))
+            .find(|host| (host.contains(':') && !host.starts_with('[')) || host.ends_with('.'))
         {
             return Some(format!(
                 "the central host `{host}` has a port or a trailing dot, which a request's host never has"

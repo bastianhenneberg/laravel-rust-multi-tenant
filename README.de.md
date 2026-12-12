@@ -113,9 +113,8 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 
 - Dateien: Das Paket hat noch keine Platte je Mandant. Eine Platte im lokalen Dateisystem oder ein Bucket ist allen Mandanten gemeinsam; lege die Dateien jedes Mandanten unter einen eigenen Pfad.
 - Einen Speicher, den die Anwendung im Code beim Namen wählt, etwa `cache::store("memory")`, prüft das Paket nicht; nur die Standards.
-- Die Verbindung eines Mandanten übernimmt aus der zentralen URL nur, wie der Server sicher zu erreichen ist (`sslmode`, `sslrootcert`, `application_name`, `statement-cache-capacity`), und keine der ersten Anweisungen der zentralen Verbindung (`init_sql`).
+- Die Verbindung eines Mandanten übernimmt aus der zentralen URL nur, wie der Server sicher zu erreichen ist (`sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`), und keine der ersten Anweisungen der zentralen Verbindung (`init_sql`).
 - Das Passwort der Rolle ist mit dem Schlüssel der Anwendung verschlüsselt. Nach einem neuen Schlüssel den alten in `APP_PREVIOUS_KEYS` behalten, bis jeder Mandant neu gespeichert ist.
-
 - Nur PostgreSQL: Ein Mandant ist eine Datenbank und eine Rolle auf dem Server der zentralen Verbindung.
 - Jobs, geplante Aufgaben und Migrationen je Mandant kommen in den nächsten Versionen. Bis dahin aus der Anfrage eines Mandanten nichts in eine andere Queue als `sync` schicken.
 - `Tenant::query()` selbst läuft auf der Verbindung, die dort Standard ist, wo es aufgerufen wird; `Tenant::serving` und `Tenant::find_central` lesen immer die zentrale Datenbank.

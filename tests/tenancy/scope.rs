@@ -85,3 +85,30 @@ async fn a_tenants_role_opens_no_other_database(_app: Application) {
     acme.drop().await;
     globex.drop().await;
 }
+
+#[laravel::test(app = common::create)]
+async fn cancelled_work_of_another_tenant_inside_returns_to_the_first(_app: Application) {
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let globex = TestTenant::at("globex", "shop.globex.test", true).await;
+
+    let after = run(&acme.tenant, async {
+        let mut inner = Box::pin(run(&globex.tenant, std::future::pending::<()>()));
+        // Polled once, so globex is marked current, then dropped, as a timeout drops it.
+        std::future::poll_fn(|context| {
+            let _ = inner.as_mut().poll(context);
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(inner);
+        (
+            current().map(|tenant| tenant.slug),
+            laravel::context::get::<String>("tenant"),
+        )
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(after, (Some("acme".to_owned()), Some("acme".to_owned())));
+    acme.drop().await;
+    globex.drop().await;
+}

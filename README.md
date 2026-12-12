@@ -113,9 +113,8 @@ Some of what tenants need, Laravel for Rust 0.3 doesn't offer yet. The package s
 
 - Files: the package has no disk per tenant yet. A disk on the local file system or one bucket is shared by all tenants; keep each tenant's files under a path of its own.
 - A store the application picks by name in code, such as `cache::store("memory")`, isn't checked; only the defaults are.
-- A tenant's connection keeps from the central URL only how to reach the server safely (`sslmode`, `sslrootcert`, `application_name`, `statement-cache-capacity`), and none of the central connection's first statements (`init_sql`).
+- A tenant's connection keeps from the central URL only how to reach the server safely (`sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`), and none of the central connection's first statements (`init_sql`).
 - The role's password is encrypted with the application's key. After a new key, keep the old one in `APP_PREVIOUS_KEYS` until every tenant was saved again.
-
 - PostgreSQL only: a tenant is a database and a role on the central connection's server.
 - Queued jobs, scheduled tasks and migrations per tenant come in the next versions. Until then, dispatch nothing from a tenant's request to a queue other than `sync`.
 - `Tenant::query()` itself runs on the connection that is the default where it is called; `Tenant::serving` and `Tenant::find_central` always read the central database.

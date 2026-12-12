@@ -53,14 +53,22 @@ pub async fn run<T>(tenant: &Tenant, work: impl Future<Output = T> + Send) -> la
     let name = register(tenant, &settings)?;
     let current = CurrentTenant::from(tenant);
     Ok(db::using_connection(name, async move {
-        // A tenant's work may run another's inside it; afterwards the outer one is current again.
-        let outer: Option<CurrentTenant> = laravel::context::get_hidden(CURRENT);
+        // A tenant's work may run another's inside it; afterwards, also when the inner work is cancelled, the outer
+        // one is current again.
+        let _restore = Restore(laravel::context::get_hidden(CURRENT));
         mark(Some(&current));
-        let output = work.await;
-        mark(outer.as_ref());
-        output
+        work.await
     })
     .await)
+}
+
+/// Notes the tenant that was current before [`run`] again when its work ends or is dropped.
+struct Restore(Option<CurrentTenant>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        mark(self.0.as_ref());
+    }
 }
 
 /// Notes `tenant` in the context as the one whose work runs, or that none does.

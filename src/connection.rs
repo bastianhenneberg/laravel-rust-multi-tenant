@@ -73,16 +73,15 @@ fn tenant_config(
     Ok(config)
 }
 
-/// The parameters a central URL's query may carry, which a tenant's connection keeps: how to reach the server
-/// safely. Every other one, such as `user`, `password`, `dbname`, `options` or a client certificate, would override the
-/// tenant's role or database, as sqlx and libpq read the query after the rest of the URL.
-const KEPT_PARAMETERS: [&str; 7] = [
+/// The parameters a central URL's query may carry: how to reach the server safely. The framework's PostgreSQL driver
+/// reads the query after the rest of the URL, so every other one it reads, `user`, `password`, `dbname`, `host`,
+/// `port`, `options` or a client certificate, would override the tenant's role, database or server.
+const KEPT_PARAMETERS: [&str; 6] = [
     "sslmode",
     "ssl-mode",
     "sslrootcert",
-    "ssl-root-cert",
-    "ssl-ca",
     "application_name",
+    "statement_cache_capacity",
     "statement-cache-capacity",
 ];
 
@@ -100,7 +99,8 @@ pub(crate) fn central_fault(central: &Source) -> Option<String> {
                 .find(|(name, _)| !KEPT_PARAMETERS.contains(&name.as_ref()))
                 .map(|(name, _)| {
                     format!(
-                        "the default connection's URL names `{name}` in its query, which would override a tenant's role                          or database; only {} may be there",
+                        "the default connection's URL names `{name}` in its query, which would override a tenant's role \
+                         or database; only {} may be there",
                         KEPT_PARAMETERS.join(", ")
                     )
                 })
@@ -109,15 +109,16 @@ pub(crate) fn central_fault(central: &Source) -> Option<String> {
             || options.ssl_client_cert.is_some()
             || options.ssl_client_key.is_some())
         .then(|| {
-            "the default connection names server options or a client certificate, which a tenant's role would sign in              with; leave them out"
+            "the default connection names server options or a client certificate, which a tenant's role would sign in \
+             with; leave them out"
                 .to_owned()
         }),
         _ => Some("tenants need the default connection on PostgreSQL".to_owned()),
     }
 }
 
-/// The central connection's source with the tenant's database, role and password, and only the query parameters in
-/// [`KEPT_PARAMETERS`].
+/// The central connection's source with the tenant's database, role and password; its query holds only
+/// [`KEPT_PARAMETERS`], or [`central_fault`] refuses it.
 fn source_for(central: &Source, database: &str, username: &str, password: &str) -> laravel::Result<Source> {
     if let Some(fault) = central_fault(central) {
         return Err(unsupported().context(fault));
@@ -125,15 +126,6 @@ fn source_for(central: &Source, database: &str, username: &str, password: &str) 
     match central {
         Source::Url(url) => {
             let mut url = url::Url::parse(url).map_err(|error| unsupported().context(error.to_string()))?;
-            let kept: Vec<(String, String)> = url
-                .query_pairs()
-                .filter(|(name, _)| KEPT_PARAMETERS.contains(&name.as_ref()))
-                .map(|(name, value)| (name.into_owned(), value.into_owned()))
-                .collect();
-            url.set_query(None);
-            if !kept.is_empty() {
-                url.query_pairs_mut().extend_pairs(kept);
-            }
             url.set_path(database);
             url.set_username(username).map_err(|()| unsupported())?;
             url.set_password(Some(password)).map_err(|()| unsupported())?;
@@ -159,6 +151,8 @@ fn unsupported() -> laravel::Error {
 
 #[cfg(test)]
 mod tests {
+    use laravel::config::database::PostgresOptions;
+
     use super::*;
 
     fn url_of(source: &Source) -> &str {
@@ -206,8 +200,44 @@ mod tests {
         ] {
             let central = Source::Url(format!("postgres://app:secret@db/central?sslmode=require&{parameter}"));
             let fault = central_fault(&central).unwrap_or_else(|| panic!("{parameter} should be refused"));
-            assert!(fault.contains("would override a tenant's role"), "{fault}");
+            assert!(fault.contains("would override a tenant's role or database;"), "{fault}");
             assert!(source_for(&central, "t", "t", "pw").is_err(), "{parameter}");
+        }
+    }
+
+    #[test]
+    fn typed_options_get_the_tenants_database_and_role() {
+        let mut central = PostgresOptions::new();
+        central.username = "app".to_owned();
+        central.password = Some("secret".to_owned());
+        central.database = Some("central".to_owned());
+
+        let Source::Postgres(tenant) =
+            source_for(&Source::Postgres(central), "tenant_acme", "tenant_acme", "pw").unwrap()
+        else {
+            panic!("expected typed options");
+        };
+
+        assert_eq!(tenant.database.as_deref(), Some("tenant_acme"));
+        assert_eq!(tenant.username, "tenant_acme");
+        assert_eq!(tenant.password.as_deref(), Some("pw"));
+    }
+
+    #[test]
+    fn typed_options_that_would_sign_in_as_the_central_role_are_refused() {
+        let refused: [fn(&mut PostgresOptions); 3] = [
+            |options| options.options = Some("-c role=postgres".to_owned()),
+            |options| options.ssl_client_cert = Some("/client.crt".into()),
+            |options| options.ssl_client_key = Some("/client.key".into()),
+        ];
+        assert_eq!(central_fault(&Source::Postgres(PostgresOptions::new())), None);
+        for set in refused {
+            let mut options = PostgresOptions::new();
+            set(&mut options);
+            let central = Source::Postgres(options);
+            assert!(central_fault(&central).is_some_and(|fault| fault.contains("leave them out")));
+            let error = source_for(&central, "t", "t", "pw").unwrap_err();
+            assert_eq!(error.status().as_u16(), 500);
         }
     }
 
