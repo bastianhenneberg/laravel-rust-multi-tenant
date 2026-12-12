@@ -50,6 +50,19 @@ async fn an_unknown_or_unverified_host_answers_not_found(app: Application) {
 }
 
 #[laravel::test(app = common::create)]
+async fn an_unknown_host_is_turned_away_before_cors_answers(app: Application) {
+    let preflight = app
+        .request(laravel::http::Method::OPTIONS, "/api/whoami")
+        .header("host", "evil.test")
+        .header("origin", "https://evil.test")
+        .header("access-control-request-method", "POST")
+        .await;
+
+    preflight.assert_status(404);
+    assert_eq!(preflight.header("access-control-allow-origin"), None);
+}
+
+#[laravel::test(app = common::create)]
 async fn a_suspended_tenant_answers_unavailable(app: Application) {
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     let mut tenant: Tenant = acme.tenant.clone();

@@ -40,12 +40,69 @@ async fn a_store_tenants_would_share_stops_the_boot() {
             &[("DB_QUEUE_CONNECTION", "postgres"), ("QUEUE_CONNECTION", "database")],
             "names a connection of its own",
         ),
+        (
+            &[("DB_CACHE_LOCK_CONNECTION", "postgres")],
+            "the cache store `database` names a connection",
+        ),
+        (
+            &[("DB_QUEUE_FAILED_CONNECTION", "postgres")],
+            "the failed jobs' table names a connection",
+        ),
+        (
+            &[("FEATURE_STORE", "memory")],
+            "the feature store has to be on the database",
+        ),
+        (
+            &[("DB_FEATURE_CONNECTION", "postgres")],
+            "the feature store names a connection",
+        ),
+        (
+            &[("WORKFLOW_STORE", "memory")],
+            "the workflow store `memory` has to be on the database",
+        ),
+        (
+            &[("DB_WORKFLOW_CONNECTION", "postgres")],
+            "the workflow store `database` names a connection",
+        ),
+        (&[("SESSION_DOMAIN", ".example.test")], "leave `SESSION_DOMAIN` unset"),
+        (
+            &[
+                ("BROADCAST_CONNECTION", "reverb"),
+                ("REVERB_APP_ID", "app"),
+                ("REVERB_APP_KEY", "key"),
+                ("REVERB_APP_SECRET", "secret"),
+            ],
+            "tenants can't broadcast yet",
+        ),
+        (
+            &[("BROADCAST_QUEUE_CONNECTION", "redis")],
+            "the queue connection `redis` is on Redis",
+        ),
+        (
+            &[(
+                "DATABASE_URL",
+                "postgres://central.test/laravel?user=postgres&password=x",
+            )],
+            "would override a tenant's role",
+        ),
     ] {
         let error = boot_fault(envs)
             .await
             .unwrap_or_else(|| panic!("{envs:?} should stop the boot"));
         assert!(error.contains(fault), "{envs:?}: {error}");
     }
+}
+
+#[laravel::test]
+async fn batches_on_a_connection_of_their_own_stop_the_boot() {
+    let error = common::configure_with(TenancyServiceProvider::new)
+        .with_config(|config, _| config.queue.batches.connection = Some("postgres".to_owned()))
+        .create()
+        .boot()
+        .await
+        .expect_err("batches on a connection of their own should stop the boot")
+        .to_string();
+    assert!(error.contains("the job batches' table names a connection"), "{error}");
 }
 
 #[laravel::test]
@@ -57,6 +114,22 @@ async fn tenants_need_postgres_and_a_host_of_the_applications_own() {
         .expect_err("an empty pool should stop the boot")
         .to_string();
     assert!(error.contains("at least one connection"), "{error}");
+
+    let error = common::configure_with(|| TenancyServiceProvider::new().central_hosts(["admin.example.test:8080"]))
+        .create()
+        .boot()
+        .await
+        .expect_err("a central host with a port should stop the boot")
+        .to_string();
+    assert!(error.contains("has a port or a trailing dot"), "{error}");
+
+    let error = common::configure_with(|| TenancyServiceProvider::new().central_hosts(["admin.example.test:8080"]))
+        .create()
+        .boot()
+        .await
+        .expect_err("a central host with a port should stop the boot")
+        .to_string();
+    assert!(error.contains("has a port or a trailing dot"), "{error}");
 
     let error = boot_fault(&[("APP_URL", "/relative")])
         .await

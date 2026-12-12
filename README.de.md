@@ -15,13 +15,13 @@ providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"])
 - **Eine Datenbank je Mandant, nirgends `tenant_id`.** Modelle, Migrationen und alle Pakete bleiben, wie sie für einen Kunden sind. Eine Anfrage an den Host eines Mandanten läuft in `db::using_connection`: Jede Abfrage, die Sitzung, der Cache und die Queue gehen in seine Datenbank.
 - **Eine Rolle je Mandant.** Die Verbindung eines Mandanten meldet sich mit einer Rolle an, die nur seine Datenbank öffnen darf: Eine Abfrage, die am Scope vorbeiginge, könnte trotzdem keinen anderen Mandanten lesen.
 - **Am Host erkannt, vor allem anderen geprüft.** Die eigenen Hosts der Anwendung laufen als niemand, ein verifizierter Host eines Mandanten als dieser Mandant, jeder andere Host antwortet `404`, bevor irgendetwas eine URL daraus baut. Ein gesperrter Mandant antwortet `503`.
-- **Verweigert, was geteilt wäre.** Sitzung, Cache oder Queue im Speicher, in Dateien, im Cookie, auf Redis oder fest an eine eigene Verbindung gebunden wären allen Mandanten gemeinsam; damit startet die Anwendung nicht.
+- **Verweigert, was geteilt wäre.** Sitzung, Cache, Queue, Feature- oder Workflow-Speicher im Speicher, in Dateien, im Cookie, auf Redis oder fest an eine eigene Verbindung gebunden wären allen Mandanten gemeinsam, ebenso fehlgeschlagene Jobs und Batches auf eigener Verbindung, ein Sitzungs-Cookie für eine Eltern-Domain und Broadcasting, dessen Kanalnamen sich in jedem Mandanten wiederholen. Mit keinem davon startet die Anwendung, und auch nicht mit einer zentralen URL, deren Query einen Benutzer, ein Passwort, eine Datenbank oder Optionen nennt: Sie würde die Rolle des Mandanten überschreiben.
 - **Eine Abfrage je Anfrage.** Den Mandanten zu finden ist eine Abfrage in der zentralen Datenbank; der Pool eines Mandanten öffnet sich mit seiner ersten Abfrage und schließt seine Verbindungen nach einer Minute ohne.
 
 ## Voraussetzungen
 
 - Laravel for Rust 0.3 mit PostgreSQL. `DATABASE_URL` nennt die zentrale Datenbank, als URL mit dem Schema `postgres`.
-- Sitzung, Standard-Cache und Standard-Queue auf der Datenbank (oder die Queue `sync`).
+- Sitzung, Standard-Cache, Standard-Queue (oder `sync`), Feature-Speicher und Standard-Workflow-Speicher auf der Datenbank, keiner auf einer eigenen Verbindung; `SESSION_DOMAIN` nicht gesetzt; Broadcasting `log` oder aus.
 - Zum Anlegen von Mandanten eine Rolle, die Datenbanken und Rollen anlegen darf (eine spätere Version legt Mandanten an; heute legst du sie selbst an).
 
 ## 1. Installieren
@@ -42,7 +42,7 @@ cargo add laravel-rust-tenancy
 - `central_hosts([...])`: die Hosts der Anwendung selbst, die als niemand laufen. Ohne Angabe der Host aus `APP_URL`.
 - `pool_size(n)`: höchstens so viele offene Verbindungen je Mandant; ohne Angabe 3.
 
-Der Provider ersetzt die Host-Prüfung des Frameworks (`TrustHosts`, siehe [Lücken im Framework](#lücken-im-framework)) durch seine eigene und hängt seine Middleware ans Ende der globalen Middleware, vor die Gruppen `web` und `api`. Globale Middleware, die deine Anwendung anhängt, läuft im Scope des Mandanten; was sie voranstellt, läuft, bevor der Mandant bekannt ist.
+Der Provider ersetzt die Host-Prüfung des Frameworks (`TrustHosts`, siehe [Lücken im Framework](#lücken-im-framework)) durch seine eigene Middleware am Anfang der globalen Middleware, damit ein unbekannter Host abgewiesen wird, bevor CORS oder sonst etwas antwortet. Globale Middleware deiner Anwendung läuft im Scope des Mandanten, außer sie wird vorangestellt: dann läuft sie, bevor der Mandant bekannt ist.
 
 ## 3. Migrieren
 
@@ -98,7 +98,7 @@ if let Some(tenant) = current() {
 }
 ```
 
-`current()` nennt den Mandanten nur, solange seine Verbindung die Standardverbindung ist: Code, der den Scope verlassen hat, sieht keinen. Nach einem neuen Passwort verwirft `forget(tenant.id)` die Verbindung des Mandanten; die nächste Anfrage baut sie neu.
+`current()` nennt den Mandanten nur, solange seine Verbindung die Standardverbindung ist: Code, der den Scope verlassen hat, sieht keinen. Arbeit als ein Mandant innerhalb eines anderen kehrt an ihrem Ende zum äußeren Mandanten zurück. Nach einem neuen Passwort verwirft `forget(tenant.id)` die Verbindung des Mandanten; die nächste Anfrage baut sie neu.
 
 ## Lücken im Framework
 
@@ -110,6 +110,11 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 | Ein Schlüssel-Präfix je Mandant für Redis | Redis-Speicher mit Mandanten verweigert |
 
 ## Grenzen
+
+- Dateien: Das Paket hat noch keine Platte je Mandant. Eine Platte im lokalen Dateisystem oder ein Bucket ist allen Mandanten gemeinsam; lege die Dateien jedes Mandanten unter einen eigenen Pfad.
+- Einen Speicher, den die Anwendung im Code beim Namen wählt, etwa `cache::store("memory")`, prüft das Paket nicht; nur die Standards.
+- Die Verbindung eines Mandanten übernimmt aus der zentralen URL nur, wie der Server sicher zu erreichen ist (`sslmode`, `sslrootcert`, `application_name`, `statement-cache-capacity`), und keine der ersten Anweisungen der zentralen Verbindung (`init_sql`).
+- Das Passwort der Rolle ist mit dem Schlüssel der Anwendung verschlüsselt. Nach einem neuen Schlüssel den alten in `APP_PREVIOUS_KEYS` behalten, bis jeder Mandant neu gespeichert ist.
 
 - Nur PostgreSQL: Ein Mandant ist eine Datenbank und eine Rolle auf dem Server der zentralen Verbindung.
 - Jobs, geplante Aufgaben und Migrationen je Mandant kommen in den nächsten Versionen. Bis dahin aus der Anfrage eines Mandanten nichts in eine andere Queue als `sync` schicken.

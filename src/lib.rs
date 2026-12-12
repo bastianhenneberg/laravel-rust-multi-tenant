@@ -96,17 +96,23 @@ impl TenancyServiceProvider {
 
     /// The first thing that would let tenants share data or keep them from being reached.
     fn fault(settings: &Settings, app: &Registrar) -> Option<String> {
-        match &settings.base {
-            None => {
-                return Some(format!(
-                    "the default connection `{}` isn't configured",
-                    settings.central
-                ));
-            }
-            Some(base) if !connection::is_postgres(&base.source) => {
-                return Some("tenants need the default connection on PostgreSQL, given as a URL".to_owned());
-            }
-            Some(_) => {}
+        let Some(base) = &settings.base else {
+            return Some(format!(
+                "the default connection `{}` isn't configured",
+                settings.central
+            ));
+        };
+        if let Some(fault) = connection::central_fault(&base.source) {
+            return Some(fault);
+        }
+        if let Some(host) = settings
+            .central_hosts
+            .iter()
+            .find(|host| host.contains(':') || host.ends_with('.'))
+        {
+            return Some(format!(
+                "the central host `{host}` has a port or a trailing dot, which a request's host never has"
+            ));
         }
         if settings.central_hosts.is_empty() {
             return Some("no host of the application's own: set `APP_URL`, or name them in `central_hosts`".to_owned());
@@ -120,14 +126,14 @@ impl TenancyServiceProvider {
 
 impl ServiceProvider for TenancyServiceProvider {
     fn register(&self, app: &mut Registrar) {
-        let settings = Self::settings(self, app);
+        let settings = self.settings(app);
         if let Some(fault) = Self::fault(&settings, app) {
             let _ = self.fault.set(fault);
         }
         app.instance(settings);
         app.migrations().add(migrations());
         framework_gaps::trusted_hosts::replace(app);
-        app.middleware().append(identify::IdentifyTenant);
+        app.middleware().prepend(identify::IdentifyTenant);
     }
 
     fn boot(&self, _: &Container) -> impl Future<Output = laravel::Result<()>> + Send {

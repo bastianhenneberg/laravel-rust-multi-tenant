@@ -9,7 +9,7 @@
 //! | F4 Scoped URL root outside a request | the tenant's worker runs with its `APP_URL` (next step) | `tenants:work` |
 //! | F5 `refresh_database` for more connections | tenant databases migrated before the tests (next step) | `testing` |
 //! | F6 Trusted hosts decided at run time | [`trusted_hosts`] | the provider |
-//! | F7 Scoped key prefix for Redis stores | [`redis_prefix`] | the provider |
+//! | F7 Scoped key prefix for Redis stores | [`redis_prefix`] | the store checks |
 
 pub(crate) mod redis_prefix;
 pub(crate) mod trusted_hosts;

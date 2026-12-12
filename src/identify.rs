@@ -9,8 +9,8 @@ use crate::{Tenant, TenantStatus, run};
 /// pass outside every tenant; any other host answers `404` before anything reads the request, the host check the
 /// framework's `TrustHosts` would make (see `framework_gaps::trusted_hosts`). A suspended tenant answers `503`.
 ///
-/// Global middleware, after the framework's own and before the `web` and `api` groups, so the session, the
-/// authentication and every handler run inside the tenant's scope.
+/// The first global middleware, where the framework's host check stood, so an unknown host is turned away before CORS
+/// or anything else answers it; the session, the authentication and every handler run inside the tenant's scope.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IdentifyTenant;
 

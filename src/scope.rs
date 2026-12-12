@@ -53,14 +53,25 @@ pub async fn run<T>(tenant: &Tenant, work: impl Future<Output = T> + Send) -> la
     let name = register(tenant, &settings)?;
     let current = CurrentTenant::from(tenant);
     Ok(db::using_connection(name, async move {
-        laravel::context::add(TENANT, &current.slug);
-        laravel::context::add_hidden(CURRENT, &current);
+        // A tenant's work may run another's inside it; afterwards the outer one is current again.
+        let outer: Option<CurrentTenant> = laravel::context::get_hidden(CURRENT);
+        mark(Some(&current));
         let output = work.await;
-        laravel::context::forget(TENANT);
-        laravel::context::forget_hidden(CURRENT);
+        mark(outer.as_ref());
         output
     })
     .await)
+}
+
+/// Notes `tenant` in the context as the one whose work runs, or that none does.
+fn mark(tenant: Option<&CurrentTenant>) {
+    if let Some(tenant) = tenant {
+        laravel::context::add(TENANT, &tenant.slug);
+        laravel::context::add_hidden(CURRENT, tenant);
+    } else {
+        laravel::context::forget(TENANT);
+        laravel::context::forget_hidden(CURRENT);
+    }
 }
 
 /// The tenant whose work runs here: inside [`run`], or a request to one of its hosts. `None` outside, as in the

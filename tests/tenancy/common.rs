@@ -33,6 +33,8 @@ pub fn configure_with(provider: fn() -> TenancyServiceProvider) -> ApplicationBu
             ("CACHE_STORE", "database"),
             ("SESSION_DRIVER", "database"),
             ("QUEUE_CONNECTION", "sync"),
+            ("FEATURE_STORE", "database"),
+            ("WORKFLOW_STORE", "database"),
         ])
 }
 
