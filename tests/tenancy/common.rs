@@ -64,14 +64,24 @@ pub fn in_production() -> Application {
 /// tenants' processes read what the test wrote, so nothing may stay in a test's transaction. Its tenants' processes are
 /// this test program again, which runs `processes::child` with the command.
 pub fn with_processes() -> Application {
+    with_processes_through("")
+}
+
+/// [`with_processes`] whose tenants' processes run the shell lines `before` first, with the command in `$1`, as
+/// `exit 1` to fail or `exec sleep 600` to hang.
+pub fn with_processes_through(before: &str) -> Application {
     let url = std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL");
     let base = url.rsplit_once('/').expect("DATABASE_URL names a database").0;
     let program = std::env::current_exe().expect("the test program has a path");
+    let script = format!(
+        r#"{before}
+TENANCY_TEST_COMMAND="$*" exec "$0" --exact processes::child --nocapture --test-threads=1"#
+    );
     processes(move || {
         TenancyServiceProvider::new().program([
             "sh".into(),
             "-c".into(),
-            r#"TENANCY_TEST_COMMAND="$*" exec "$0" --exact processes::child --nocapture --test-threads=1"#.into(),
+            script.clone().into(),
             program.clone().into_os_string(),
         ])
     })

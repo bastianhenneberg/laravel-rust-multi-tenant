@@ -372,7 +372,7 @@ async fn a_tenant_without_a_host_holds_up_no_other(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", false).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
-    app.command("tenants:migrate --tenant globex").await.assert_successful();
+    app.command("tenants:migrate").await.assert_successful();
     dispatch(&globex, "waiting", 0).await;
     wait_for_request(&globex).await;
     set_request(&acme, Some(Timestamp::now() - 1.minutes())).await;
@@ -411,11 +411,17 @@ async fn a_tenant_whose_database_fails_holds_up_no_other(app: Application) {
     app.command("tenants:work --stop-when-empty --recheck 0")
         .await
         .assert_successful()
-        .assert_error_output_contains("The worker of tenant `acme` failed.")
-        .assert_error_output_contains("The jobs of tenant `acme` couldn't be read");
-
+        .assert_error_output_contains("The worker of tenant `acme` failed.");
     assert_eq!(jobs(&globex).await, 0);
     let again = requested_at(&acme).await.expect("acme is tried again");
+    assert!(again > Timestamp::now() + 30.seconds(), "{again}");
+
+    set_request(&acme, None).await;
+    app.command("tenants:work --stop-when-empty")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("The jobs of tenant `acme` couldn't be read");
+    let again = requested_at(&acme).await.expect("acme is looked at again");
     assert!(again > Timestamp::now() + 30.seconds(), "{again}");
     acme.drop().await;
     globex.drop().await;
@@ -582,4 +588,262 @@ async fn a_tenants_process_is_the_tenant_on_its_own_connection_only(app: Applica
         .await
         .assert_failed()
         .assert_error_output_contains("tenants:work");
+}
+
+/// A file the tenants' processes of one test note their starts in.
+fn starts_file(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("tenancy-test-{}-{name}", std::process::id()))
+}
+
+/// The starts noted in [`starts_file`], one line each; the file goes.
+fn starts(name: &str) -> Vec<String> {
+    let file = starts_file(name);
+    let starts = std::fs::read_to_string(&file).unwrap_or_default();
+    let _ = std::fs::remove_file(file);
+    starts.lines().map(str::to_owned).collect()
+}
+
+/// Tenants' processes whose worker fails at once, before it takes a job.
+fn failing_worker() -> Application {
+    let file = starts_file("failing-worker");
+    let _ = std::fs::remove_file(&file);
+    common::with_processes_through(&format!(
+        r#"if [ "$1" = queue:work ]; then echo "$TENANCY_TENANT_SLUG" >> '{}'; exit 1; fi"#,
+        file.display()
+    ))
+}
+
+/// Tenants' processes whose scheduler hangs for acme.
+fn hanging_scheduler() -> Application {
+    let file = starts_file("hanging-scheduler");
+    let _ = std::fs::remove_file(&file);
+    common::with_processes_through(&format!(
+        r#"if [ "$1" = schedule:run ]; then echo "$TENANCY_TENANT_SLUG" >> '{}'; [ "$TENANCY_TENANT_SLUG" = acme ] && exec sleep 600; fi"#,
+        file.display()
+    ))
+}
+
+/// Tenants' processes whose scheduler hangs, for every tenant.
+fn every_scheduler_hangs() -> Application {
+    common::with_processes_through(r#"[ "$1" = schedule:run ] && exec sleep 600"#)
+}
+
+/// Runs `command` for at most `seconds`; whether it ended by then.
+async fn ends_within(app: &Application, command: &str, seconds: u64) -> bool {
+    let run = app.command(command).into_future();
+    laravel::task::select! {
+        _ = run => true,
+        () = laravel::task::sleep(std::time::Duration::from_secs(seconds)) => false,
+    }
+}
+
+#[laravel::test(app = failing_worker)]
+async fn a_worker_that_fails_at_once_waits_before_it_is_started_again(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    dispatch(&acme, "stuck", 0).await;
+    wait_for_request(&acme).await;
+
+    let ended = ends_within(&app, "tenants:work --stop-when-empty --recheck 0", 10).await;
+
+    assert!(ended, "the failed worker was started again and again");
+    assert_eq!(starts("failing-worker"), ["acme"]);
+    let again = requested_at(&acme).await.expect("acme is tried again");
+    assert!(again > Timestamp::now() + 30.seconds(), "{again}");
+    assert_eq!(jobs(&acme).await, 1);
+    acme.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = hanging_scheduler)]
+async fn a_scheduler_that_still_runs_is_not_started_again(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let globex = TestTenant::at("globex", "shop.globex.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    let into_next_minute = 63 - Timestamp::now().as_second().rem_euclid(60);
+
+    let ended = ends_within(
+        &app,
+        "tenants:schedule --processes 2",
+        u64::try_from(into_next_minute).unwrap(),
+    )
+    .await;
+
+    assert!(!ended);
+    let started = starts("hanging-scheduler");
+    assert_eq!(started.iter().filter(|slug| *slug == "acme").count(), 1, "{started:?}");
+    assert!(started.contains(&"globex".to_owned()), "{started:?}");
+    acme.drop().await;
+    globex.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = every_scheduler_hangs)]
+async fn a_scheduler_past_its_time_is_stopped(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+
+    app.command("tenants:schedule --once --timeout 1")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("The scheduler of tenant `acme` ran too long and was stopped.");
+
+    acme.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::with_processes)]
+async fn a_suspended_tenant_without_a_host_is_migrated_too(app: Application) {
+    let central = Central::make(&app).await;
+    let mut gone = TestTenant::at("gone", "gone.example.test", false).await;
+    update!(gone.tenant { status: laravel_rust_tenancy::TenantStatus::Suspended })
+        .await
+        .unwrap();
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+
+    app.command("tenants:migrate")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Tenant `gone` migrated.")
+        .assert_error_output_contains("Tenant `acme` migrated.");
+
+    for tenant in [&gone, &acme] {
+        assert_eq!(jobs(tenant).await, 0, "{} has the jobs table", tenant.tenant.slug);
+    }
+    gone.drop().await;
+    acme.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::with_processes)]
+async fn the_look_at_every_tenant_takes_a_few_at_a_time(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let globex = TestTenant::at("globex", "shop.globex.test", true).await;
+    let initech = TestTenant::at("initech", "initech.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    for tenant in [&acme, &globex, &initech] {
+        dispatch(tenant, "unmarked", 0).await;
+        wait_for_request(tenant).await;
+        set_request(tenant, None).await;
+    }
+
+    app.command("tenants:work")
+        .sends_signal(Signal::Terminate)
+        .await
+        .assert_exit_code(130);
+
+    assert_eq!(requested_at(&globex).await, None, "globex waits for a later round");
+    assert_eq!(requested_at(&initech).await, None, "initech waits for a later round");
+    acme.drop().await;
+    globex.drop().await;
+    initech.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::with_processes)]
+async fn jobs_queued_by_migrations_on_any_queue_are_noted(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    run(&acme.tenant, async {
+        WriteNote { body: "mail".into() }.dispatch().on_queue("mail").await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    wait_for_request(&acme).await;
+    set_request(&acme, None).await;
+
+    app.command("tenants:migrate").await.assert_successful();
+    assert!(requested_at(&acme).await.is_some(), "the job on `mail` is noted");
+    app.command("tenants:work --stop-when-empty --recheck 0 --queue mail")
+        .await
+        .assert_successful();
+
+    assert_eq!(jobs(&acme).await, 0);
+    acme.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::with_processes)]
+async fn a_later_job_keeps_the_earlier_request(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    let asked = Timestamp::now() - 1.minutes();
+    set_request(&acme, Some(asked)).await;
+    run(&acme.tenant, async {
+        WriteNote { body: "later".into() }.dispatch().delay(1.hours()).await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    app.command("tenants:migrate").await.assert_successful();
+
+    let kept = requested_at(&acme).await.expect("the request stays");
+    assert!(kept <= Timestamp::now(), "{kept}");
+    acme.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::with_processes)]
+async fn a_busy_tenant_makes_way_for_the_others(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let globex = TestTenant::at("globex", "shop.globex.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    for _ in 0..20 {
+        dispatch(&acme, "busy", 100).await;
+    }
+    run(&acme.tenant, async {
+        db::query!("UPDATE jobs SET available_at = available_at - interval '1 hour'")
+            .update()
+            .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    wait_for_request(&acme).await;
+    dispatch(&globex, "waiting", 0).await;
+    wait_for_request(&globex).await;
+
+    app.command("tenants:work --stop-when-empty --recheck 0 --processes 1 --max-time 1")
+        .await
+        .assert_successful();
+
+    let acme_end = slow_notes(&acme)
+        .await
+        .iter()
+        .map(|note| note.3)
+        .max()
+        .expect("acme's jobs ran");
+    let globex_start = slow_notes(&globex).await[0].2;
+    assert!(
+        globex_start < acme_end,
+        "globex waited until acme's long waiting jobs were done"
+    );
+    acme.drop().await;
+    globex.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::create)]
+async fn a_tenants_process_without_its_role_and_database_does_not_start(_app: Application) {
+    let fault = common::configure_with(laravel_rust_tenancy::TenancyServiceProvider::new)
+        .with_envs([("TENANCY_TENANT", "7"), ("TENANCY_TENANT_SLUG", "acme")])
+        .create()
+        .boot()
+        .await
+        .err()
+        .map_or_else(String::new, |error| error.to_string());
+
+    assert!(
+        fault.contains("needs `TENANCY_TENANT_ROLE` and `TENANCY_TENANT_DATABASE`"),
+        "{fault}"
+    );
 }

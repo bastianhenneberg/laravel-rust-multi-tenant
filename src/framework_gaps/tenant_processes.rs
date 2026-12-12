@@ -11,23 +11,27 @@
 //! each process of a tenant, and for every tenant once an hour, the time its next job is due goes back into that
 //! column, so jobs queued where nothing marks them, as by a tenant's scheduler, run as well. `tenants:schedule` starts
 //! `schedule:run` for each tenant once a minute. Both keep to a number of processes at once, one per tenant, and a
-//! tenant whose process can't start or fails is reported and tried again later, without holding up the others.
+//! tenant whose process can't start or fails is reported and tried again later, later each time, without holding up
+//! the others.
 //!
 //! Swap back once the framework runs jobs, schedules and URLs per scope: a job middleware that runs each job with its
 //! tenant's connection and host, `schedule().each_scope(..)`, and the plain `queue:work` and `schedule:work`. This
 //! file goes, with the places that name it: the process branches in the provider and in `current`, and a new
 //! migration that drops the column `work_requested_at`.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
+use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use laravel::config::Section;
 use laravel::config::database::Source;
 use laravel::config::queue::ConnectionConfig as QueueConnection;
-use laravel::console::{Console, Signal, command};
+use laravel::console::{Console, Shutdown, Signal, command};
 use laravel::db::{self, QueryInfo, col};
 use laravel::process::{Output, Process, RunningProcess};
+use laravel::queue::LEASE;
 use laravel::time::Timestamp;
 
 use crate::connection;
@@ -35,11 +39,11 @@ use crate::scope::{CurrentTenant, central};
 use crate::settings::Settings;
 use crate::{Tenant, TenantStatus};
 
-/// How long until a tenant whose process couldn't start, or whose next job couldn't be read, is tried again.
+/// How long until a tenant whose process failed is tried again the first time; each failure in a row doubles it.
 const RETRY: Duration = Duration::from_secs(60);
 
-/// How long the framework's worker holds a reserved job before another worker may take it.
-const LEASE: Duration = Duration::from_secs(60);
+/// The longest wait until a failing tenant is tried again.
+const RETRY_AT_MOST: Duration = Duration::from_mins(30);
 
 /// The part of each minute over which `tenants:schedule` spreads the tenants' starts.
 const SPREAD: Duration = Duration::from_secs(50);
@@ -167,9 +171,9 @@ async fn request_work_at(id: i64, at: Timestamp) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Something of the tenant failed, so its worker is asked for again in a while, not right away.
-async fn retry_later(id: i64) -> laravel::Result<()> {
-    let at = Timestamp::now() + RETRY;
+/// Something of the tenant failed, so its worker is asked for again after `wait`, not right away.
+async fn retry_later(id: i64, wait: Duration) -> laravel::Result<()> {
+    let at = Timestamp::now() + wait;
     db::query!("UPDATE tenants SET work_requested_at = {at} WHERE id = {id}")
         .update()
         .await?;
@@ -185,7 +189,7 @@ async fn take_request(id: i64) -> laravel::Result<()> {
 }
 
 /// Runs the queued jobs of every tenant: a `queue:work` process for each tenant with jobs due, which ends once the
-/// tenant's queues are empty.
+/// tenant's queues are empty or its time is up.
 #[command("tenants:work", long_running)]
 async fn work(
     /// The most tenants whose jobs run at once, one process each.
@@ -194,10 +198,14 @@ async fn work(
     /// The queues to work, in priority order, as `high,default`; the default queue connection's own unless set.
     #[arg(long, value_delimiter = ',')]
     queue: Vec<String>,
+    /// Seconds a tenant's worker takes jobs before it makes way for the tenants waiting; 0 for until its queues are
+    /// empty.
+    #[arg(long, default_value_t = 60)]
+    max_time: u64,
     /// Seconds between two looks at which tenants have jobs due.
     #[arg(long, default_value_t = 1)]
     sleep: u64,
-    /// Minutes between two looks at every tenant's next job, for jobs nothing marked; 0 for never.
+    /// Minutes over which every tenant's next job is looked at, for jobs nothing marked; 0 for never.
     #[arg(long, default_value_t = 60)]
     recheck: u64,
     /// Stop once no tenant has jobs due and no worker runs.
@@ -211,42 +219,60 @@ async fn work(
         return Ok(1);
     };
     let queues = if queue.is_empty() { vec![default_queue] } else { queue };
-    let arguments = [
+    let mut arguments = vec![
         "queue:work".to_owned(),
         "--stop-when-empty".to_owned(),
         format!("--queue={}", queues.join(",")),
     ];
+    if max_time > 0 {
+        arguments.push(format!("--max-time={max_time}"));
+    }
     let shutdown = console.trap_shutdown()?;
     let mut workers = Children::default();
-    let mut recheck_at = (recheck > 0).then(Instant::now);
+    let mut failures = Failures::default();
+    let mut look = Recheck::new(recheck, sleep);
     loop {
         for ended in workers.reap().await {
-            ended.report(console, "worker");
-            settle(console, &ended.tenant, &queues).await;
-        }
-        if let Some(at) = recheck_at.filter(|at| *at <= Instant::now()) {
-            for tenant in active_tenants(console).await {
-                settle(console, &tenant, &queues).await;
+            if let Some(failure) = ended.failure("worker") {
+                fail(console, &failure);
+                let wait = failures.note(ended.tenant.id);
+                note(
+                    console,
+                    &ended.tenant,
+                    central(retry_later(ended.tenant.id, wait)).await,
+                );
+            } else {
+                failures.clear(ended.tenant.id);
+                settle(console, &ended.tenant, Some(&queues), &mut failures).await;
             }
-            recheck_at = Some(at + Duration::from_secs(recheck * 60));
+        }
+        if look.is_due() {
+            look.begin(active_tenants(console).await);
+        }
+        for tenant in look.next_round() {
+            settle(console, &tenant, Some(&queues), &mut failures).await;
         }
         let free = processes.max(1).saturating_sub(workers.len());
         match due_tenants(free, &workers.tenants()).await {
             Ok(due) => {
                 for tenant in due {
-                    start_worker(console, &mut workers, tenant, &settings, &arguments).await;
+                    start_worker(console, &mut workers, &mut failures, tenant, &settings, &arguments).await;
                 }
             }
             Err(error) => console.warn(format!("The tenants with jobs due couldn't be read: {error}")),
         }
-        if stop_when_empty && workers.is_empty() && due_tenants(1, &[]).await.is_ok_and(|due| due.is_empty()) {
+        if stop_when_empty
+            && workers.is_empty()
+            && look.is_done()
+            && due_tenants(1, &[]).await.is_ok_and(|due| due.is_empty())
+        {
             return Ok(0);
         }
         laravel::task::select! {
             () = laravel::task::sleep(Duration::from_secs(sleep)) => {}
             () = shutdown.wait() => {
                 for tenant in workers.stop().await {
-                    settle(console, &tenant, &queues).await;
+                    settle(console, &tenant, Some(&queues), &mut failures).await;
                 }
                 return Ok(130);
             }
@@ -258,21 +284,25 @@ async fn work(
 async fn start_worker(
     console: &mut Console,
     workers: &mut Children,
+    failures: &mut Failures,
     tenant: Tenant,
     settings: &Settings,
     arguments: &[String],
 ) {
     let id = tenant.id;
     let slug = tenant.slug.clone();
-    let started = match tenant_process(&tenant, settings, arguments).await {
+    let started = match linked_process(&tenant, settings, arguments).await {
         Ok(process) => workers.start(tenant, process, None),
         Err(error) => Err(error),
     };
     let noted = match started {
         Ok(()) => central(take_request(id)).await,
         Err(error) => {
-            console.warn(format!("The worker of tenant `{slug}` couldn't start: {error}"));
-            central(retry_later(id)).await
+            fail(
+                console,
+                &format!("The worker of tenant `{slug}` couldn't start: {error}"),
+            );
+            central(retry_later(id, failures.note(id))).await
         }
     };
     if let Err(error) = noted {
@@ -280,20 +310,26 @@ async fn start_worker(
     }
 }
 
-/// After a process of the tenant ended: the time its next job on `queues` is due goes into the central column, or a
-/// look again later when its database can't be read.
-async fn settle(console: &mut Console, tenant: &Tenant, queues: &[String]) {
+/// The time the tenant's next job on `queues`, or on any queue, is due goes into the central column; when its
+/// database can't be read, a look again later.
+async fn settle(console: &mut Console, tenant: &Tenant, queues: Option<&[String]>, failures: &mut Failures) {
     let noted = match next_job(tenant, queues).await {
-        Ok(Some(at)) => central(request_work_at(tenant.id, at)).await,
+        // A job waiting already queues up behind the tenants that waited longer.
+        Ok(Some(at)) => central(request_work_at(tenant.id, at.max(Timestamp::now()))).await,
         Ok(None) => Ok(()),
         Err(error) => {
-            console.warn(format!(
-                "The jobs of tenant `{}` couldn't be read: {error}",
-                tenant.slug
-            ));
-            central(retry_later(tenant.id)).await
+            fail(
+                console,
+                &format!("The jobs of tenant `{}` couldn't be read: {error}", tenant.slug),
+            );
+            central(retry_later(tenant.id, failures.note(tenant.id))).await
         }
     };
+    note(console, tenant, noted);
+}
+
+/// Warns when the tenant's next request couldn't be noted.
+fn note(console: &mut Console, tenant: &Tenant, noted: laravel::Result<()>) {
     if let Err(error) = noted {
         console.warn(format!(
             "The next job of tenant `{}` couldn't be noted: {error}",
@@ -302,15 +338,27 @@ async fn settle(console: &mut Console, tenant: &Tenant, queues: &[String]) {
     }
 }
 
-/// When the tenant's next job on `queues` is due for a worker: a free one when it becomes available, a reserved one
-/// when its worker's lease runs out.
-async fn next_job(tenant: &Tenant, queues: &[String]) -> laravel::Result<Option<Timestamp>> {
+/// Something of a tenant failed: on the console, and to the application's error handler.
+fn fail(console: &mut Console, message: &str) {
+    console.warn(message);
+    laravel::report(laravel::Error::msg(message));
+}
+
+/// When the tenant's next job on `queues`, or on any queue, is due for a worker: a free one when it becomes
+/// available, a reserved one when its worker's lease runs out.
+async fn next_job(tenant: &Tenant, queues: Option<&[String]>) -> laravel::Result<Option<Timestamp>> {
     let Some(table) = jobs_table() else {
         return Ok(None);
     };
-    let queues = queues.to_vec();
+    let queues = queues.map(<[String]>::to_vec);
     let next = crate::run(tenant, async move {
-        let jobs = || db::table(table.as_str()).filter(col("queue").is_in(queues.clone()));
+        let jobs = || {
+            let jobs = db::table(table.as_str());
+            match &queues {
+                Some(queues) => jobs.filter(col("queue").is_in(queues.clone())),
+                None => jobs,
+            }
+        };
         let free = jobs()
             .filter(col("reserved_at").is_null())
             .order_by("available_at")
@@ -334,8 +382,8 @@ async fn schedule(
     /// The most tenants whose scheduler runs at once, one process each.
     #[arg(long, default_value_t = 4)]
     processes: usize,
-    /// Minutes a tenant's scheduler may run before it is stopped.
-    #[arg(long, default_value_t = 55)]
+    /// Seconds a tenant's scheduler may run before it is stopped.
+    #[arg(long, default_value_t = 600)]
     timeout: u64,
     /// Run each tenant's scheduler once, right away, and stop.
     #[arg(long)]
@@ -343,11 +391,13 @@ async fn schedule(
     console: &mut Console,
 ) -> laravel::Result<u8> {
     let settings = laravel::resolve::<Settings>().await?;
-    let queues: Vec<String> = database_queue().map(|(_, queue)| queue).into_iter().collect();
     let arguments = ["schedule:run", "--no-interaction", "--silent-when-idle"].map(str::to_owned);
-    let limit = Duration::from_secs(timeout * 60);
     let shutdown = console.trap_shutdown()?;
-    let mut runs = Children::default();
+    let mut schedulers = Schedulers {
+        runs: Children::default(),
+        failures: Failures::default(),
+        limit: Duration::from_secs(timeout),
+    };
     loop {
         let minute = minute_start(Timestamp::now());
         let tenants = active_tenants(console).await;
@@ -358,52 +408,91 @@ async fn schedule(
             } else {
                 minute + start_offset(index, count)
             };
-            while runs.len() >= processes.max(1) || Timestamp::now() < starts_at {
-                for ended in runs.reap().await {
-                    ended.report(console, "scheduler");
-                    settle(console, &ended.tenant, &queues).await;
-                }
-                laravel::task::select! {
-                    () = laravel::task::sleep(Duration::from_millis(100)) => {}
-                    () = shutdown.wait() => {
-                        runs.stop().await;
-                        return Ok(130);
-                    }
-                }
-            }
-            let slug = tenant.slug.clone();
-            let started = match tenant_process(&tenant, &settings, &arguments).await {
-                Ok(process) => runs.start(tenant, process, Some(limit)),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = started {
-                console.warn(format!("The scheduler of tenant `{slug}` couldn't start: {error}"));
-            }
-        }
-        let next_minute = minute + Duration::from_secs(60);
-        if !once && Timestamp::now() >= next_minute {
-            console.warn("The tenants' schedulers took more than a minute to start, so a minute was left out.");
-        }
-        // With `--once`, until every scheduler ended; otherwise until the next minute.
-        while if once {
-            !runs.is_empty()
-        } else {
-            Timestamp::now() < next_minute
-        } {
-            for ended in runs.reap().await {
-                ended.report(console, "scheduler");
-                settle(console, &ended.tenant, &queues).await;
-            }
-            laravel::task::select! {
-                () = laravel::task::sleep(Duration::from_millis(100)) => {}
-                () = shutdown.wait() => {
-                    runs.stop().await;
+            while Timestamp::now() < starts_at {
+                if schedulers.tend(console, &shutdown).await.is_break() {
                     return Ok(130);
                 }
             }
+            if schedulers.runs.has(tenant.id) {
+                console.warn(format!(
+                    "The scheduler of tenant `{}` still runs, so this minute's run was left out.",
+                    tenant.slug
+                ));
+                continue;
+            }
+            if schedulers.failures.is_waiting(tenant.id) {
+                continue;
+            }
+            while schedulers.runs.len() >= processes.max(1) {
+                if schedulers.tend(console, &shutdown).await.is_break() {
+                    return Ok(130);
+                }
+            }
+            schedulers.start(console, tenant, &settings, &arguments).await;
         }
         if once {
+            while !schedulers.runs.is_empty() {
+                if schedulers.tend(console, &shutdown).await.is_break() {
+                    return Ok(130);
+                }
+            }
             return Ok(0);
+        }
+        let next_minute = minute + Duration::from_secs(60);
+        if Timestamp::now() >= next_minute {
+            console.warn("The tenants' schedulers took more than a minute to start, so a minute was left out.");
+        }
+        while Timestamp::now() < next_minute {
+            if schedulers.tend(console, &shutdown).await.is_break() {
+                return Ok(130);
+            }
+        }
+    }
+}
+
+/// The schedulers `tenants:schedule` runs, and the tenants whose scheduler failed.
+struct Schedulers {
+    runs: Children,
+    failures: Failures,
+    limit: Duration,
+}
+
+impl Schedulers {
+    async fn start(&mut self, console: &mut Console, tenant: Tenant, settings: &Settings, arguments: &[String]) {
+        let id = tenant.id;
+        let slug = tenant.slug.clone();
+        let started = match linked_process(&tenant, settings, arguments).await {
+            Ok(process) => self.runs.start(tenant, process, Some(self.limit)),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = started {
+            fail(
+                console,
+                &format!("The scheduler of tenant `{slug}` couldn't start: {error}"),
+            );
+            self.failures.note(id);
+        }
+    }
+
+    /// Takes in the schedulers that ended and waits a moment; `Break`, after stopping the rest, once the command is
+    /// asked to stop.
+    async fn tend(&mut self, console: &mut Console, shutdown: &Shutdown) -> ControlFlow<()> {
+        for ended in self.runs.reap().await {
+            if let Some(failure) = ended.failure("scheduler") {
+                fail(console, &failure);
+                self.failures.note(ended.tenant.id);
+            } else {
+                self.failures.clear(ended.tenant.id);
+                // Jobs the scheduler queued on any queue: the tenant's worker takes its own.
+                settle(console, &ended.tenant, None, &mut self.failures).await;
+            }
+        }
+        laravel::task::select! {
+            () = laravel::task::sleep(Duration::from_millis(100)) => ControlFlow::Continue(()),
+            () = shutdown.wait() => {
+                self.runs.stop().await;
+                ControlFlow::Break(())
+            }
         }
     }
 }
@@ -430,7 +519,6 @@ async fn migrate(
     console: &mut Console,
 ) -> laravel::Result<u8> {
     let settings = laravel::resolve::<Settings>().await?;
-    let queues: Vec<String> = database_queue().map(|(_, queue)| queue).into_iter().collect();
     let tenants = match tenant {
         Some(slug) => {
             let found = central(async move { Tenant::query().filter(Tenant::slug.eq(&slug)).first().await }).await?;
@@ -444,8 +532,14 @@ async fn migrate(
         None => central(async { Tenant::query().order_by(Tenant::id.asc()).get().await }).await?,
     };
     let arguments = ["migrate", "--force", "--no-interaction"].map(str::to_owned);
+    let mut failures = Failures::default();
     for tenant in tenants {
-        let failure = match tenant_process(&tenant, &settings, &arguments).await {
+        // Migrations need no host: without a verified one, links point to the application's own.
+        let process = match tenant.primary_host().await {
+            Ok(host) => tenant_process(&tenant, &settings, &arguments, host.as_deref()),
+            Err(error) => Err(error),
+        };
+        let failure = match process {
             Ok(process) => match process.run().await {
                 Ok(result) if result.successful() => None,
                 Ok(_) => Some(String::new()),
@@ -461,7 +555,8 @@ async fn migrate(
             return Ok(1);
         }
         console.info(format!("Tenant `{}` migrated.", tenant.slug));
-        settle(console, &tenant, &queues).await;
+        // Jobs the migrations queued on any queue: the tenant's worker takes its own.
+        settle(console, &tenant, None, &mut failures).await;
     }
     Ok(0)
 }
@@ -503,8 +598,23 @@ async fn due_tenants(limit: usize, running: &[i64]) -> laravel::Result<Vec<Tenan
     .await
 }
 
-/// The application, started again for `tenant` with `arguments`.
-async fn tenant_process(tenant: &Tenant, settings: &Settings, arguments: &[String]) -> laravel::Result<Process> {
+/// The application, started again for `tenant` with `arguments`, its links on the tenant's verified host.
+async fn linked_process(tenant: &Tenant, settings: &Settings, arguments: &[String]) -> laravel::Result<Process> {
+    let host = tenant
+        .primary_host()
+        .await?
+        .ok_or_else(|| laravel::abort_with(500, format!("tenant `{}` has no verified host", tenant.slug)))?;
+    tenant_process(tenant, settings, arguments, Some(&host))
+}
+
+/// The application, started again for `tenant` with `arguments`, its links on `host`, or on the application's own
+/// without one.
+fn tenant_process(
+    tenant: &Tenant,
+    settings: &Settings,
+    arguments: &[String],
+    host: Option<&str>,
+) -> laravel::Result<Process> {
     let config = laravel::config();
     let Source::Url(url) = connection::config_for(tenant, settings)?.source else {
         return Err(laravel::abort_with(
@@ -512,14 +622,12 @@ async fn tenant_process(tenant: &Tenant, settings: &Settings, arguments: &[Strin
             "a tenant's process needs the default connection as `DATABASE_URL`",
         ));
     };
-    let host = tenant
-        .primary_host()
-        .await?
-        .ok_or_else(|| laravel::abort_with(500, format!("tenant `{}` has no verified host", tenant.slug)))?;
     let mut app_url = url::Url::parse(&config.app.url).map_err(|error| laravel::abort_with(500, error.to_string()))?;
-    app_url
-        .set_host(Some(&host))
-        .map_err(|error| laravel::abort_with(500, error.to_string()))?;
+    if let Some(host) = host {
+        app_url
+            .set_host(Some(host))
+            .map_err(|error| laravel::abort_with(500, error.to_string()))?;
+    }
 
     let mut command: Vec<OsString> = if settings.program.is_empty() {
         vec![std::env::current_exe()?.into_os_string()]
@@ -545,6 +653,91 @@ async fn tenant_process(tenant: &Tenant, settings: &Settings, arguments: &[Strin
         }))
 }
 
+/// How often each tenant's processes failed in a row, and until when it waits before the next try.
+#[derive(Default)]
+struct Failures(HashMap<i64, (u32, Instant)>);
+
+impl Failures {
+    /// Notes a failure of the tenant, and returns how long it waits before the next try.
+    fn note(&mut self, id: i64) -> Duration {
+        let (count, until) = self.0.entry(id).or_insert((0, Instant::now()));
+        let wait = retry_wait(*count);
+        *count = count.saturating_add(1);
+        *until = Instant::now() + wait;
+        wait
+    }
+
+    /// The tenant's process succeeded.
+    fn clear(&mut self, id: i64) {
+        self.0.remove(&id);
+    }
+
+    /// Whether the tenant waits before its next try.
+    fn is_waiting(&self, id: i64) -> bool {
+        self.0.get(&id).is_some_and(|(_, until)| *until > Instant::now())
+    }
+}
+
+/// The wait after `failed` failures in a row before the next: a minute, doubled each time, half an hour at most.
+fn retry_wait(failed: u32) -> Duration {
+    RETRY
+        .saturating_mul(2_u32.saturating_pow(failed.min(16)))
+        .min(RETRY_AT_MOST)
+}
+
+/// The look at every tenant's next job, spread over the minutes until the next look, a few tenants each round of
+/// `tenants:work`.
+struct Recheck {
+    every: Option<Duration>,
+    at: Instant,
+    rounds: usize,
+    per_round: usize,
+    pending: Vec<Tenant>,
+}
+
+impl Recheck {
+    /// Every `minutes`, 0 for never, with a round each `sleep` seconds.
+    fn new(minutes: u64, sleep: u64) -> Self {
+        let rounds = (minutes * 60).checked_div(sleep).unwrap_or(minutes * 60).max(1);
+        Self {
+            every: (minutes > 0).then(|| Duration::from_secs(minutes * 60)),
+            at: Instant::now(),
+            rounds: usize::try_from(rounds).unwrap_or(usize::MAX),
+            per_round: 1,
+            pending: Vec::new(),
+        }
+    }
+
+    fn is_due(&self) -> bool {
+        self.every.is_some() && self.at <= Instant::now()
+    }
+
+    /// Starts a look at `tenants`.
+    fn begin(&mut self, mut tenants: Vec<Tenant>) {
+        if let Some(every) = self.every {
+            self.at += every;
+        }
+        self.per_round = per_round(tenants.len(), self.rounds);
+        tenants.reverse();
+        self.pending = tenants;
+    }
+
+    /// The tenants to look at this round.
+    fn next_round(&mut self) -> Vec<Tenant> {
+        let keep = self.pending.len().saturating_sub(self.per_round);
+        self.pending.split_off(keep)
+    }
+
+    fn is_done(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
+
+/// How many of `count` tenants each of `rounds` rounds looks at, to look at all of them.
+fn per_round(count: usize, rounds: usize) -> usize {
+    count.div_ceil(rounds.max(1)).max(1)
+}
+
 /// A process a command started for a tenant, and until when it may run.
 struct Child {
     tenant: Tenant,
@@ -560,12 +753,15 @@ struct Ended {
 }
 
 impl Ended {
-    fn report(&self, console: &mut Console, what: &str) {
+    /// What went wrong with the tenant's `what`, if it failed.
+    fn failure(&self, what: &str) -> Option<String> {
         let slug = &self.tenant.slug;
         if self.timed_out {
-            console.warn(format!("The {what} of tenant `{slug}` ran too long and was stopped."));
-        } else if !self.succeeded {
-            console.warn(format!("The {what} of tenant `{slug}` failed."));
+            Some(format!("The {what} of tenant `{slug}` ran too long and was stopped."))
+        } else if self.succeeded {
+            None
+        } else {
+            Some(format!("The {what} of tenant `{slug}` failed."))
         }
     }
 }
@@ -581,6 +777,10 @@ impl Children {
 
     fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    fn has(&self, id: i64) -> bool {
+        self.0.iter().any(|child| child.tenant.id == id)
     }
 
     fn tenants(&self) -> Vec<i64> {
@@ -652,5 +852,38 @@ mod tests {
         let at = Timestamp::from_second(1_000_000_037).unwrap();
 
         assert_eq!(minute_start(at).as_second(), 1_000_000_020);
+    }
+
+    #[test]
+    fn a_failing_tenant_waits_longer_each_time_up_to_half_an_hour() {
+        let waits: Vec<u64> = (0..7).map(|failed| retry_wait(failed).as_secs() / 60).collect();
+
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+        assert_eq!(retry_wait(u32::MAX), RETRY_AT_MOST);
+    }
+
+    #[test]
+    fn failures_in_a_row_wait_longer_until_one_succeeds() {
+        let mut failures = Failures::default();
+
+        assert_eq!(failures.note(7), RETRY);
+        assert_eq!(failures.note(7), RETRY * 2);
+        assert!(failures.is_waiting(7));
+        assert!(!failures.is_waiting(8));
+        failures.clear(7);
+        assert!(!failures.is_waiting(7));
+        assert_eq!(failures.note(7), RETRY);
+    }
+
+    #[test]
+    fn the_look_at_every_tenant_is_spread_over_its_rounds() {
+        assert_eq!(per_round(10_000, 3600), 3);
+        assert_eq!(per_round(20, 3600), 1);
+        assert_eq!(per_round(20, 0), 20);
+        assert_eq!(per_round(0, 3600), 1);
+        assert_eq!(Recheck::new(60, 1).rounds, 3600);
+        assert_eq!(Recheck::new(60, 0).rounds, 3600);
+        assert_eq!(Recheck::new(1, 5).rounds, 12);
+        assert!(!Recheck::new(0, 1).is_due());
     }
 }
