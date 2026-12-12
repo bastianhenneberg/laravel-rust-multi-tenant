@@ -106,11 +106,13 @@ Die Jobs, geplanten Aufgaben und Migrationen eines Mandanten laufen in einem eig
 
 | Befehl | Tut |
 | --- | --- |
-| `tenants:work [--processes 4]` | Startet `queue:work --stop-when-empty` für jeden Mandanten mit fälligen Jobs, höchstens `--processes` zugleich, einen je Mandant |
-| `tenants:schedule [--processes 4]` | Einmal je Minute `schedule:run` für jeden aktiven Mandanten, über die Minute verteilt |
-| `tenants:migrate [--tenant acme]` | `migrate --force` für jeden aktiven Mandanten, nacheinander; hält beim ersten Fehler an |
+| `tenants:work [--processes 4] [--queue high,default]` | Startet `queue:work --stop-when-empty` auf diesen Queues für jeden Mandanten mit fälligen Jobs, höchstens `--processes` zugleich, einen je Mandant; ohne `--queue` die Queue der Standard-Queue-Verbindung |
+| `tenants:schedule [--processes 4] [--timeout 55]` | Einmal je Minute `schedule:run` für jeden aktiven Mandanten, über die ersten 50 Sekunden verteilt; ein Lauf länger als `--timeout` Minuten wird beendet |
+| `tenants:migrate [--tenant acme]` | `migrate --force` für jeden Mandanten, auch gesperrte, nacheinander; hält beim ersten Fehler an |
 
-Kein Prozess und keine Verbindung wartet je Mandant. Ein als Mandant eingereihter Job vermerkt die Zeit in der zentralen Zeile des Mandanten, und `tenants:work` liest diese Spalte einmal je Sekunde mit einer Abfrage. Endet der Worker eines Mandanten, kommt die Fälligkeit seines nächsten verzögerten Jobs zurück in die Spalte.
+Kein Prozess und keine Verbindung wartet je Mandant. Ein als Mandant eingereihter Job vermerkt die Zeit in der zentralen Zeile des Mandanten, und `tenants:work` liest diese Spalte einmal je Sekunde mit einer Abfrage. Nach jedem Prozess eines Mandanten und für alle Mandanten einmal je Stunde (`--recheck`) kommt die Fälligkeit seines nächsten Jobs auf den bedienten Queues zurück in die Spalte; so läuft auch ein Job, den der Planer oder eine Migration des Mandanten einreiht. Ein Mandant, dessen Prozess nicht startet oder dessen Datenbank sich nicht lesen lässt, wird gemeldet und eine Minute später wieder versucht; die anderen laufen weiter. Ein Job im Worker hält sich an die Job-Zeitgrenze des Frameworks.
+
+Der Prozess eines Mandanten startet nur, wenn seine Standardverbindung sich als Rolle des Mandanten an dessen Datenbank anmeldet: Eine Anwendung, die ihre Standardverbindung ohne `DATABASE_URL` baut, hält dort an, statt die Arbeit eines Mandanten zentral auszuführen.
 
 Verbindungen höchstens, bei `T` Mandanten mit Anfragen in der letzten Minute: `T × pool_size` für Anfragen (je 3, wenn nicht gesetzt, nach einer Minute ohne Nutzung geschlossen), dazu eine je Prozess von `tenants:work` und `tenants:schedule`, dazu die zentralen Pools. Mit den Voreinstellungen und 30 aktiven Mandanten sind das 98 neben den zentralen Pools, etwa PostgreSQLs Standard `max_connections` von 100: vorher anheben oder PgBouncer davorsetzen.
 
@@ -136,7 +138,7 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 - Die Verbindung eines Mandanten übernimmt aus der zentralen URL nur, wie der Server sicher zu erreichen ist (`sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`), und keine der ersten Anweisungen der zentralen Verbindung (`init_sql`).
 - Das Passwort der Rolle ist mit dem Schlüssel der Anwendung verschlüsselt. Nach einem neuen Schlüssel den alten in `APP_PREVIOUS_KEYS` behalten, bis jeder Mandant neu gespeichert ist.
 - Nur PostgreSQL: Ein Mandant ist eine Datenbank und eine Rolle auf dem Server der zentralen Verbindung.
-- Nur Jobs auf der Standard-Queue-Verbindung vermerken ihren Mandanten für `tenants:work`; ein Job, der per Name an eine andere geht, wartet auf den nächsten Worker des Mandanten.
+- `tenants:work` bedient die mit `--queue` genannten Queues der Standard-Queue-Verbindung. Ein Job auf einer anderen Queue oder Verbindung läuft in keinem Prozess eines Mandanten.
 - Der Prozess eines Mandanten braucht die zentrale Verbindung als `DATABASE_URL`, nicht als getypte Optionen. Andere Verbindungen, die die Anwendung benennt, bleiben wie konfiguriert, auch im Prozess eines Mandanten.
 - `Tenant::query()` selbst läuft auf der Verbindung, die dort Standard ist, wo es aufgerufen wird; `Tenant::serving` und `Tenant::find_central` lesen immer die zentrale Datenbank.
 

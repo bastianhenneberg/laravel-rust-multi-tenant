@@ -29,7 +29,8 @@ pub struct Tenant {
     /// The role's password, encrypted with the application's key.
     #[serde(skip)]
     pub db_password: Encrypted<String>,
-    /// Since when a job waits in its database for a worker, as `tenants:work` reads it.
+    /// Since when a job waits in its database for a worker, as `tenants:work` reads it; a stand-in, see
+    /// `framework_gaps::tenant_processes`.
     pub work_requested_at: Option<Timestamp>,
     /// When it was made.
     pub created_at: Option<Timestamp>,

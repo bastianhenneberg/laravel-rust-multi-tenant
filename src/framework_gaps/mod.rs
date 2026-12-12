@@ -7,7 +7,7 @@
 //! | F2 Migration sets per connection | [`migration_sets`]: central migrations only outside a tenant | the provider |
 //! | F3 Scheduled tasks once per scope | [`tenant_processes`]: `schedule:run` per tenant | `tenants:schedule` |
 //! | F4 Scoped URL root outside a request | [`tenant_processes`]: a tenant's process runs with its `APP_URL` | the same |
-//! | F5 `refresh_database` for more connections | tenant databases migrated before the tests (next step) | `testing` |
+//! | F5 `refresh_database` for more connections | tenant databases migrated before the app's tests (step 7) | `testing` |
 //! | F6 Trusted hosts decided at run time | [`trusted_hosts`] | the provider |
 //! | F7 Scoped key prefix for Redis stores | [`redis_prefix`] | the store checks |
 

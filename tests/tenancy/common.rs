@@ -91,7 +91,7 @@ fn process_database() -> String {
 
 /// The application in a tenant's process: the environment that `tenants:work` gave it wins over the tests' own.
 pub fn tenant_process() -> Application {
-    let mut builder = processes(TenancyServiceProvider::new);
+    let mut builder = processes(TenancyServiceProvider::new).with_env("QUEUE_CONNECTION", "database");
     if let Ok(app_url) = std::env::var("APP_URL") {
         builder = builder.with_env("APP_URL", app_url);
     }
@@ -118,11 +118,16 @@ fn processes(provider: impl Fn() -> TenancyServiceProvider + 'static) -> Applica
         ])
 }
 
-/// What a tenant's scheduled task notes: who it ran as.
+/// What a tenant's scheduled task does: notes who it ran as, and queues a job.
 async fn note_the_minute() -> laravel::Result<()> {
     let slug = laravel_rust_tenancy::current().map_or_default(|tenant| tenant.slug);
     let body = format!("scheduled for {slug}");
     db::query!("INSERT INTO notes (body) VALUES ({body})").insert().await?;
+    crate::processes::WriteNote {
+        body: "from the scheduler".into(),
+    }
+    .dispatch()
+    .await?;
     Ok(())
 }
 
@@ -243,4 +248,26 @@ pub fn as_role(database: &str, role: &str, password: &str) -> Connection {
 
 pub async fn sql(connection: &Connection, statement: String) {
     connection.query(AssertSqlSafe(statement)).unprepared().await.unwrap();
+}
+
+/// A tenant's process on the tests' own database, which its role `postgres` reaches, as `tenants:work` would start it
+/// for tenant 7 if that were its database and role.
+pub fn as_tenant_process(role: &str) -> ApplicationBuilder {
+    let url = std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL");
+    let database = url
+        .rsplit_once('/')
+        .expect("DATABASE_URL names a database")
+        .1
+        .to_owned();
+    configure_with(TenancyServiceProvider::new).with_envs([
+        ("TENANCY_TENANT", "7".to_owned()),
+        ("TENANCY_TENANT_SLUG", "acme".to_owned()),
+        ("TENANCY_TENANT_DATABASE", database),
+        ("TENANCY_TENANT_ROLE", role.to_owned()),
+    ])
+}
+
+/// [`as_tenant_process`] with the role it runs as.
+pub fn tenant_seven() -> Application {
+    as_tenant_process("postgres").create()
 }

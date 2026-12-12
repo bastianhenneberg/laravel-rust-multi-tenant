@@ -106,11 +106,13 @@ A tenant's queued jobs, scheduled tasks and migrations run in a process of their
 
 | Command | Does |
 | --- | --- |
-| `tenants:work [--processes 4]` | Starts `queue:work --stop-when-empty` for each tenant with jobs due, at most `--processes` at once, one per tenant |
-| `tenants:schedule [--processes 4]` | Once a minute, `schedule:run` for each active tenant, spread over the minute |
-| `tenants:migrate [--tenant acme]` | `migrate --force` for each active tenant, one after the other; stops at the first that fails |
+| `tenants:work [--processes 4] [--queue high,default]` | Starts `queue:work --stop-when-empty` on these queues for each tenant with jobs due, at most `--processes` at once, one per tenant; without `--queue`, the default queue connection's queue |
+| `tenants:schedule [--processes 4] [--timeout 55]` | Once a minute, `schedule:run` for each active tenant, spread over the first 50 seconds; a run longer than `--timeout` minutes is stopped |
+| `tenants:migrate [--tenant acme]` | `migrate --force` for each tenant, suspended ones too, one after the other; stops at the first that fails |
 
-No process and no connection waits per tenant. A job queued as a tenant notes the time in the tenant's central row, and `tenants:work` reads that column, once a second, with one query. When a tenant's worker ends, the time its next delayed job is due goes back into the column.
+No process and no connection waits per tenant. A job queued as a tenant notes the time in the tenant's central row, and `tenants:work` reads that column, once a second, with one query. After each process of a tenant, and for every tenant once an hour (`--recheck`), the time its next job on the worked queues is due goes back into the column, so a job queued in a tenant's scheduler or migration runs as well. A tenant whose process can't start, or whose database can't be read, is reported and tried again a minute later; the other tenants go on. A worker's job keeps to the framework's job timeout.
+
+A tenant's process refuses to start unless its default connection signs in as the tenant's role on the tenant's database: an application that builds its default connection without `DATABASE_URL` stops there instead of running a tenant's work centrally.
 
 Connections at most, with `T` tenants busy in the last minute: `T × pool_size` for requests (3 each unless set, closed after a minute unused), plus one for each process of `tenants:work` and of `tenants:schedule`, plus the central pools. With the defaults and 30 busy tenants that is 98 next to the central pools, about PostgreSQL's default `max_connections` of 100: raise it, or put PgBouncer in front, before that.
 
@@ -136,7 +138,7 @@ Some of what tenants need, Laravel for Rust 0.3 doesn't offer yet. The package s
 - A tenant's connection keeps from the central URL only how to reach the server safely (`sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`), and none of the central connection's first statements (`init_sql`).
 - The role's password is encrypted with the application's key. After a new key, keep the old one in `APP_PREVIOUS_KEYS` until every tenant was saved again.
 - PostgreSQL only: a tenant is a database and a role on the central connection's server.
-- Only jobs on the default queue connection mark their tenant for `tenants:work`; a job sent to another one by name waits for the tenant's next worker.
+- `tenants:work` works the queues named with `--queue` on the default queue connection. A job on another queue, or on another connection, doesn't run in a tenant's process.
 - A tenant's process needs the central connection as `DATABASE_URL`, not as typed options. Other connections the application names stay as configured, also in a tenant's process.
 - `Tenant::query()` itself runs on the connection that is the default where it is called; `Tenant::serving` and `Tenant::find_central` always read the central database.
 

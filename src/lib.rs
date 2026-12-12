@@ -29,9 +29,8 @@ mod settings;
 mod stores;
 mod tenant;
 
-use std::sync::OnceLock;
-
 use std::ffi::OsString;
+use std::sync::OnceLock;
 
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
@@ -127,7 +126,7 @@ impl TenancyServiceProvider {
         if let Some(host) = settings
             .central_hosts
             .iter()
-            .find(|host| (host.contains(':') && !host.starts_with('[')) || host.ends_with('.'))
+            .find(|host| has_port(host) || host.ends_with('.'))
         {
             return Some(format!(
                 "the central host `{host}` has a port or a trailing dot, which a request's host never has"
@@ -143,6 +142,15 @@ impl TenancyServiceProvider {
     }
 }
 
+/// Whether `host` names a port; an IPv6 address in brackets has colons of its own.
+fn has_port(host: &str) -> bool {
+    if host.starts_with('[') {
+        host.contains("]:")
+    } else {
+        host.contains(':')
+    }
+}
+
 impl ServiceProvider for TenancyServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
@@ -153,6 +161,8 @@ impl ServiceProvider for TenancyServiceProvider {
         if let Some(fault) = Self::fault(&settings, app) {
             let _ = self.fault.set(fault);
         }
+        // A stand-in, see `framework_gaps::tenant_processes`: a tenant's process has neither the central tables nor the
+        // commands and the host check that need them.
         let in_tenant_process = settings.process_tenant.is_some();
         app.instance(settings);
         framework_gaps::migration_sets::add_central(app, in_tenant_process);
@@ -169,7 +179,9 @@ impl ServiceProvider for TenancyServiceProvider {
             if let Some(fault) = fault {
                 return Err(laravel::abort_with(500, format!("tenancy: {fault}")));
             }
-            if laravel::resolve::<Settings>().await?.process_tenant.is_none() {
+            if laravel::resolve::<Settings>().await?.process_tenant.is_some() {
+                framework_gaps::tenant_processes::check_connection().await?;
+            } else {
                 framework_gaps::tenant_processes::mark_queued_jobs();
             }
             Ok(())

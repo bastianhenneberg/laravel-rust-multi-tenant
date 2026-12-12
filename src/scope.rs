@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Tenant;
 use crate::connection::{connection_name, register};
-use crate::framework_gaps::tenant_processes::TenantProcess;
+use crate::framework_gaps::tenant_processes;
 use crate::settings::Settings;
 
 /// The context key of the tenant whose work runs, visible in the log.
@@ -94,10 +94,10 @@ fn mark(tenant: Option<&CurrentTenant>) {
 #[must_use]
 pub fn current() -> Option<CurrentTenant> {
     let default = db::manager().default_connection_name();
-    let config = laravel::config();
-    // A job carries the context it was queued in, so the process's own tenant decides there.
-    if let Some(tenant) = config.section::<TenantProcess>().tenant() {
-        return (default == config.database.default).then_some(tenant);
+    // A stand-in, see `framework_gaps::tenant_processes`: a job carries the context it was queued in, so in a tenant's
+    // process the process's tenant decides.
+    if let Some(tenant) = tenant_processes::process_tenant() {
+        return (default == laravel::config().database.default).then_some(tenant);
     }
     let current: CurrentTenant = laravel::context::get_hidden(CURRENT)?;
     (default == connection_name(current.id)).then_some(current)

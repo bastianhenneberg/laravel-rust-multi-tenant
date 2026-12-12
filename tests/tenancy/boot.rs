@@ -101,6 +101,14 @@ async fn a_store_tenants_would_share_stops_the_boot() {
 #[laravel::test]
 async fn an_ipv6_address_is_a_host_of_the_applications_own() {
     assert_eq!(boot_fault(&[("APP_URL", "http://[::1]:8000")]).await, None);
+
+    let error = common::configure_with(|| TenancyServiceProvider::new().central_hosts(["[::1]:8080"]))
+        .create()
+        .boot()
+        .await
+        .expect_err("an IPv6 central host with a port should stop the boot")
+        .to_string();
+    assert!(error.contains("has a port or a trailing dot"), "{error}");
 }
 
 #[laravel::test]
