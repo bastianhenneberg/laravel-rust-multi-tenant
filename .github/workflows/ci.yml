@@ -1,0 +1,175 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+    # rust-version.yml starts it on the branch it proposes.
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+    CARGO_INCREMENTAL: 0
+
+# Actions are pinned to commit SHAs; Dependabot (.github/dependabot.yml) proposes updates.
+#
+# The Rust job checks with the Rust in .github/rust-version, held still so a new clippy
+# can't turn main red overnight. rust-version.yml proposes the newest stable each week, the Rust (stable)
+# job shows beforehand what it would find, and scripts/rust-like-ci.sh runs these jobs' steps locally with
+# the same version. The MSRV job checks rust-version from Cargo.toml.
+jobs:
+    rust:
+        name: Rust
+        runs-on: ubuntu-latest
+        # The tests run against Postgres, each on a copy of its own, and make the tenants' databases and roles there:
+        # the user is a superuser, as `postgres` is in the image.
+        services:
+            postgres:
+                image: postgres:18-alpine
+                env:
+                    POSTGRES_PASSWORD: postgres
+                    POSTGRES_DB: laravel
+                ports: ['5432:5432']
+                options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+        env:
+            DATABASE_URL: postgres://postgres:postgres@localhost:5432/laravel
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - name: Rust version
+              run: echo "RUST_VERSION=$(cat .github/rust-version)" >> "$GITHUB_ENV"
+            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+              with:
+                  toolchain: ${{ env.RUST_VERSION }}
+                  components: rustfmt, clippy
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+            - name: Check formatting
+              run: cargo fmt --all --check
+            - name: Lint
+              run: cargo clippy --all-targets --locked -- -D warnings
+            - name: Test
+              run: cargo test --locked
+            # Without a driver the framework's database crate doesn't build; an application picks one, docs.rs and
+            # the packaged crate get Postgres.
+            - name: Docs
+              run: cargo doc --no-deps --features laravel-rust/database-postgres --locked
+              env:
+                  RUSTDOCFLAGS: -D warnings
+            # Builds the packaged crate on its own, as crates.io will.
+            - name: Package
+              run: cargo package --locked --features laravel-rust/database-postgres
+
+    # The lockfile holds the newest laravel-rust; Cargo.toml promises the crate works with the oldest it allows,
+    # too. The minimum is read from Cargo.toml, so raising it there moves this job along.
+    framework-minimum:
+        name: laravel-rust minimum
+        runs-on: ubuntu-latest
+        # The tests run against Postgres, each on a copy of its own, and make the tenants' databases and roles there:
+        # the user is a superuser, as `postgres` is in the image.
+        services:
+            postgres:
+                image: postgres:18-alpine
+                env:
+                    POSTGRES_PASSWORD: postgres
+                    POSTGRES_DB: laravel
+                ports: ['5432:5432']
+                options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+        env:
+            DATABASE_URL: postgres://postgres:postgres@localhost:5432/laravel
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - name: Rust version
+              run: echo "RUST_VERSION=$(cat .github/rust-version)" >> "$GITHUB_ENV"
+            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+              with:
+                  toolchain: ${{ env.RUST_VERSION }}
+                  components: clippy
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+            - name: Use the oldest laravel-rust Cargo.toml allows
+              run: |
+                  minimum=$(cargo metadata --format-version 1 --no-deps --locked |
+                      jq -r '[.packages[0].dependencies[] | select(.name == "laravel-rust") | .req] | unique
+                          | if length == 1 then .[0] else error("requirements differ: \(.)") end')
+                  echo "laravel-rust $minimum"
+                  cargo update -p laravel-rust --precise "${minimum#^}"
+            - name: Lint
+              run: cargo clippy --all-targets -- -D warnings
+            - name: Test
+              run: cargo test
+
+    # The newest stable, which .github/rust-version will be raised to: a new clippy lint or a changed test shows up
+    # here as a warning before it matters, without turning main red.
+    rust-stable:
+        name: Rust (stable)
+        runs-on: ubuntu-latest
+        # The tests run against Postgres, each on a copy of its own, and make the tenants' databases and roles there:
+        # the user is a superuser, as `postgres` is in the image.
+        services:
+            postgres:
+                image: postgres:18-alpine
+                env:
+                    POSTGRES_PASSWORD: postgres
+                    POSTGRES_DB: laravel
+                ports: ['5432:5432']
+                options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+        env:
+            DATABASE_URL: postgres://postgres:postgres@localhost:5432/laravel
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+              with:
+                  toolchain: stable
+                  components: clippy
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+            - name: Lint
+              id: lint
+              continue-on-error: true
+              run: cargo clippy --all-targets --locked -- -D warnings
+            - name: Test
+              id: test
+              continue-on-error: true
+              run: cargo test --locked
+            - name: Warn
+              if: steps.lint.outcome == 'failure' || steps.test.outcome == 'failure'
+              env:
+                  LINT: ${{ steps.lint.outcome }}
+                  TEST: ${{ steps.test.outcome }}
+              run: |
+                  echo "::warning title=Rust (stable)::$(rustc --version): lint $LINT, test $TEST. Raising .github/rust-version needs a fix first."
+
+    msrv:
+        name: MSRV (1.99)
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+              with:
+                  toolchain: '1.99'
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+            - name: Check
+              run: cargo check --all-targets --locked
+
+    dependencies:
+        name: Dependencies
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+              with:
+                  # The image brings Rust 1.85, too old for edition 2024 crates.
+                  rust-version: '1.99'
+            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+              with:
+                  toolchain: '1.99'
+            - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+              with:
+                  tool: cargo-shear@1.14.1
+            # A crate nothing uses, or a source file no `mod` line reaches.
+            - name: Unused crates and files
+              run: cargo shear --deny-warnings --locked

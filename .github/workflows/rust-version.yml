@@ -1,0 +1,57 @@
+name: Rust version
+
+# Once a week, compares the newest stable Rust with .github/rust-version and, for a newer one, opens a pull
+# request that raises it and starts CI on it. Only GITHUB_TOKEN: a pull request it opens starts no workflow
+# by itself, so the job starts CI by workflow_dispatch, the event GITHUB_TOKEN may trigger. The repository
+# must allow GitHub Actions to create pull requests (Settings → Actions → General).
+on:
+    schedule:
+        - cron: '0 6 * * 1'
+    workflow_dispatch:
+
+permissions: {}
+
+jobs:
+    raise:
+        name: Raise
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+            pull-requests: write
+            actions: write
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - name: Compare
+              id: compare
+              run: |
+                  latest=$(curl -fsSL https://static.rust-lang.org/dist/channel-rust-stable.toml |
+                      sed -n '/^\[pkg\.rust\]$/,/^version/s/^version = "\([0-9]*\.[0-9]*\.[0-9]*\) .*/\1/p')
+                  pinned=$(cat .github/rust-version)
+                  echo "Newest stable: $latest, held: $pinned"
+                  if [ -z "$latest" ]; then
+                      echo "::error::The newest stable couldn't be read"
+                      exit 1
+                  fi
+                  echo "latest=$latest" >> "$GITHUB_OUTPUT"
+                  echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+            - name: Open a pull request
+              if: steps.compare.outputs.latest != steps.compare.outputs.pinned
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  LATEST: ${{ steps.compare.outputs.latest }}
+                  PINNED: ${{ steps.compare.outputs.pinned }}
+              run: |
+                  branch="rust-$LATEST"
+                  if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+                      echo "$branch is already proposed"
+                      exit 0
+                  fi
+                  git switch -c "$branch"
+                  echo "$LATEST" > .github/rust-version
+                  git -c user.name='github-actions[bot]' \
+                      -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                      commit -qam "CI: Rust $LATEST"
+                  git push -q origin "$branch"
+                  gh pr create --base main --head "$branch" --title "CI: Rust $LATEST" --body \
+                      "Raises the Rust that CI checks with from $PINNED to $LATEST, the newest stable. CI runs on this branch through workflow_dispatch; before merging, run scripts/rust-like-ci.sh on the branch and the full run, as for any raise."
+                  gh workflow run ci.yml --ref "$branch"

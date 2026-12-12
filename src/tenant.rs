@@ -1,0 +1,118 @@
+//! The central registry: who the tenants are, and at which hosts they answer.
+
+use laravel::crypt::Encrypted;
+use laravel::model::{BelongsTo, HasMany, model};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::scope::central;
+
+/// A tenant: one PostgreSQL database of its own, reached with a role of its own, at the hosts of its [`TenantDomain`]s.
+///
+/// The table lives in the central database. Read tenants through the functions here, which go there even inside a
+/// tenant's scope; `Tenant::query()` itself runs on whichever connection is the default where it is called.
+#[model]
+pub struct Tenant {
+    /// Its id, which names its connection.
+    pub id: i64,
+    /// A DNS label: the tenant's subdomain, and the stem of its database's and role's names.
+    pub slug: String,
+    /// Its name, as people see it.
+    pub name: String,
+    /// Whether its hosts answer.
+    pub status: TenantStatus,
+    /// The tenant's database on the central connection's server.
+    pub database: String,
+    /// The role the tenant's connection signs in as, which may connect to its database and no other.
+    pub db_username: String,
+    /// The role's password, encrypted with the application's key.
+    #[serde(skip)]
+    pub db_password: Encrypted<String>,
+    /// When it was made.
+    pub created_at: Option<Timestamp>,
+    /// When it last changed.
+    pub updated_at: Option<Timestamp>,
+    /// The hosts it answers at.
+    #[has_many]
+    pub domains: HasMany<TenantDomain>,
+}
+
+/// Whether a tenant's hosts answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TenantStatus {
+    /// Its hosts answer.
+    Active,
+    /// Its hosts answer `503`; its database stays as it is.
+    Suspended,
+}
+
+/// A host a tenant answers at.
+#[model]
+pub struct TenantDomain {
+    /// Its id.
+    pub id: i64,
+    /// The tenant that answers here.
+    pub tenant_id: i64,
+    /// Lowercase, without a port, a name outside ASCII in Punycode: as a request names it.
+    pub host: String,
+    /// Where the host comes from.
+    pub kind: DomainKind,
+    /// The host the tenant's links point to.
+    pub is_primary: bool,
+    /// The value a customer's domain shows in DNS to prove it is theirs.
+    #[serde(skip)]
+    pub verification_token: Option<String>,
+    /// Since when the host answers; a host never verified doesn't.
+    pub verified_at: Option<Timestamp>,
+    /// When its DNS was last checked.
+    pub last_checked_at: Option<Timestamp>,
+    /// When it was added.
+    pub created_at: Option<Timestamp>,
+    /// When it last changed.
+    pub updated_at: Option<Timestamp>,
+    /// The tenant that answers here.
+    #[belongs_to]
+    pub tenant: BelongsTo<Tenant>,
+}
+
+/// Where a host comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DomainKind {
+    /// A subdomain of the application's own domain, verified when it is made.
+    Subdomain,
+    /// A customer's own domain, verified once its DNS shows the token.
+    Custom,
+}
+
+impl Tenant {
+    /// The tenant that answers at `host`: one of its verified hosts, whatever its status. One query.
+    ///
+    /// # Errors
+    ///
+    /// When the central database can't be read.
+    pub async fn serving(host: &str) -> laravel::Result<Option<Self>> {
+        let host = host.to_ascii_lowercase();
+        central(async move {
+            Self::query()
+                .has_where(
+                    Self::domains,
+                    TenantDomain::host.eq(host) & !TenantDomain::verified_at.is_null(),
+                )
+                .first()
+                .await
+        })
+        .await
+    }
+
+    /// The tenant with this id, from the central database.
+    ///
+    /// # Errors
+    ///
+    /// When the central database can't be read.
+    pub async fn find_central(id: i64) -> laravel::Result<Option<Self>> {
+        central(Self::find(id)).await
+    }
+}

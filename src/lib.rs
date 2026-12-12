@@ -1,0 +1,138 @@
+//! Tenants for Laravel for Rust applications: one PostgreSQL database per tenant, found by the host a request is made
+//! to.
+//!
+//! The application keeps its own database for what is about all tenants: the `tenants` and `tenant_domains` tables,
+//! and its own pages under its own hosts. Each tenant has a database of its own on the same server, with a role that
+//! may connect to it and no other. A request to one of a tenant's verified hosts runs as that tenant: every query,
+//! the session, the cache and the queue go to its database, without a `tenant_id` column anywhere.
+//!
+//! ```ignore
+//! use laravel_rust_tenancy::TenancyServiceProvider;
+//!
+//! Application::configure().with_providers(|providers| {
+//!     providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"]));
+//! });
+//! ```
+#![warn(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::clone_on_ref_ptr,
+    clippy::missing_errors_doc,
+    clippy::must_use_candidate
+)]
+
+mod connection;
+mod framework_gaps;
+mod identify;
+mod scope;
+mod settings;
+mod stores;
+mod tenant;
+
+use std::sync::OnceLock;
+
+use laravel::container::{Container, Registrar};
+use laravel::foundation::ServiceProvider;
+
+pub use connection::{connection_name, forget};
+pub use scope::{CurrentTenant, current, run};
+pub use tenant::{DomainKind, Tenant, TenantDomain, TenantStatus};
+
+use crate::settings::Settings;
+
+laravel::db::migrations!(fn migrations = "database/migrations");
+
+/// Adds tenants to an application: the central tables, the identification of the tenant by host, and the checks that
+/// keep the application from starting where tenants would share data.
+#[derive(Debug, Default)]
+pub struct TenancyServiceProvider {
+    central_hosts: Vec<String>,
+    pool_size: Option<u32>,
+    fault: OnceLock<String>,
+}
+
+impl TenancyServiceProvider {
+    /// Tenants with the defaults: the host in `APP_URL` as the application's own, three connections per tenant at
+    /// most.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The hosts of the application itself, which answer outside every tenant, instead of the host in `APP_URL`. Each
+    /// a name such as `admin.example.com`, without a port, a name outside ASCII in Punycode.
+    #[must_use]
+    pub fn central_hosts(mut self, hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.central_hosts = hosts.into_iter().map(|host| host.into().to_ascii_lowercase()).collect();
+        self
+    }
+
+    /// Keep at most `size` connections open per tenant; three unless set. A pool unused for a minute closes them.
+    #[must_use]
+    pub fn pool_size(mut self, size: u32) -> Self {
+        self.pool_size = Some(size);
+        self
+    }
+
+    fn settings(&self, app: &Registrar) -> Settings {
+        let config = app.config();
+        let central = config.database.default.clone();
+        let central_hosts = if self.central_hosts.is_empty() {
+            url::Url::parse(&config.app.url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .into_iter()
+                .collect()
+        } else {
+            self.central_hosts.clone()
+        };
+        Settings {
+            central_hosts,
+            pool_size: self.pool_size.unwrap_or(Settings::default().pool_size),
+            base: config.database.connections.get(&central).cloned(),
+            central,
+        }
+    }
+
+    /// The first thing that would let tenants share data or keep them from being reached.
+    fn fault(settings: &Settings, app: &Registrar) -> Option<String> {
+        match &settings.base {
+            None => {
+                return Some(format!(
+                    "the default connection `{}` isn't configured",
+                    settings.central
+                ));
+            }
+            Some(base) if !connection::is_postgres(&base.source) => {
+                return Some("tenants need the default connection on PostgreSQL, given as a URL".to_owned());
+            }
+            Some(_) => {}
+        }
+        if settings.central_hosts.is_empty() {
+            return Some("no host of the application's own: set `APP_URL`, or name them in `central_hosts`".to_owned());
+        }
+        if settings.pool_size == 0 {
+            return Some("a tenant's pool needs at least one connection".to_owned());
+        }
+        stores::fault(app.config())
+    }
+}
+
+impl ServiceProvider for TenancyServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        let settings = Self::settings(self, app);
+        if let Some(fault) = Self::fault(&settings, app) {
+            let _ = self.fault.set(fault);
+        }
+        app.instance(settings);
+        app.migrations().add(migrations());
+        framework_gaps::trusted_hosts::replace(app);
+        app.middleware().append(identify::IdentifyTenant);
+    }
+
+    fn boot(&self, _: &Container) -> impl Future<Output = laravel::Result<()>> + Send {
+        std::future::ready(self.fault.get().map_or(Ok(()), |fault| {
+            Err(laravel::abort_with(500, format!("tenancy: {fault}")))
+        }))
+    }
+}

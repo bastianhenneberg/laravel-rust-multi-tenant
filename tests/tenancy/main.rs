@@ -1,0 +1,7 @@
+//! Tenants as an application uses them: which tenant a request is for, what runs as that tenant, and what keeps the
+//! application from starting.
+
+mod boot;
+mod common;
+mod identify;
+mod scope;

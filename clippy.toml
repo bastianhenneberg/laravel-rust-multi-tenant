@@ -1,0 +1,4 @@
+# AGENTS.md: no `unwrap`/`expect`/`panic!` outside tests. Inside tests, a failed assumption should fail loudly.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
