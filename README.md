@@ -82,6 +82,10 @@ create!(TenantDomain {
 .await?;
 ```
 
+## No switch at run time
+
+Other packages of this family switch on and off while the application runs. This one doesn't: an application is built with tenants or without them, for example behind a Cargo feature of its own. Switching tenants off while it runs would change which database a request writes to, and a tenant's data would land in the central database.
+
 ## Running as a tenant
 
 ```rust,ignore

@@ -82,6 +82,10 @@ create!(TenantDomain {
 .await?;
 ```
 
+## Kein Schalter zur Laufzeit
+
+Andere Pakete dieser Reihe lassen sich im laufenden Betrieb an- und ausschalten. Dieses nicht: Eine Anwendung wird mit Mandanten gebaut oder ohne, etwa hinter einem eigenen Cargo-Feature. Mandanten im laufenden Betrieb auszuschalten würde ändern, in welche Datenbank eine Anfrage schreibt, und die Daten eines Mandanten landeten in der zentralen Datenbank.
+
 ## Als Mandant ausführen
 
 ```rust,ignore
