@@ -21,6 +21,12 @@ pub(crate) struct Settings {
     pub(crate) process_tenant: Option<CurrentTenant>,
     /// The program and its first arguments that a tenant's process runs; this program itself unless set.
     pub(crate) program: Vec<OsString>,
+    /// The domain a new tenant's subdomain is made under: the host in `APP_URL` unless set.
+    pub(crate) subdomain_base: Option<String>,
+    /// Labels no tenant may have, besides the package's own.
+    pub(crate) reserved: Vec<String>,
+    /// The application's command a new tenant's process runs after its migrations.
+    pub(crate) setup_command: Option<String>,
 }
 
 impl Default for Settings {
@@ -32,6 +38,9 @@ impl Default for Settings {
             base: None,
             process_tenant: None,
             program: Vec::new(),
+            subdomain_base: None,
+            reserved: Vec::new(),
+            setup_command: None,
         }
     }
 }

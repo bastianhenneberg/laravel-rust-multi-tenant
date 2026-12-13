@@ -21,9 +21,11 @@
     clippy::must_use_candidate
 )]
 
+mod commands;
 mod connection;
 mod framework_gaps;
 mod identify;
+mod provision;
 mod scope;
 mod settings;
 mod stores;
@@ -37,6 +39,7 @@ use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
 pub use connection::{connection_name, forget};
+pub use provision::{NewTenant, ProvisionTenant, create};
 pub use scope::{CurrentTenant, current, run};
 pub use tenant::{DomainKind, Tenant, TenantDomain, TenantStatus};
 
@@ -51,6 +54,9 @@ pub struct TenancyServiceProvider {
     central_hosts: Vec<String>,
     pool_size: Option<u32>,
     program: Vec<OsString>,
+    subdomains_of: Option<String>,
+    reserved: Vec<String>,
+    setup_command: Option<String>,
     fault: OnceLock<String>,
 }
 
@@ -85,6 +91,34 @@ impl TenancyServiceProvider {
         self
     }
 
+    /// The domain new tenants get their subdomain under, such as `example.com` for `acme.example.com`, instead of the
+    /// host in `APP_URL`.
+    #[must_use]
+    pub fn subdomains_of(mut self, domain: impl Into<String>) -> Self {
+        self.subdomains_of = Some(domain.into().to_ascii_lowercase());
+        self
+    }
+
+    /// Subdomain labels no tenant may have, besides `www`, `admin`, `api`, the mail and name server labels, and the
+    /// first label of each central host.
+    #[must_use]
+    pub fn reserved(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.reserved = labels
+            .into_iter()
+            .map(|label| label.into().to_ascii_lowercase())
+            .collect();
+        self
+    }
+
+    /// The application's command that [`create`] runs in a new tenant's process after its migrations, as
+    /// `<command> --no-interaction`, with `--admin <email>` when the tenant has a first administrator: to make their
+    /// account and send them the link to their first password, from the tenant's own host.
+    #[must_use]
+    pub fn setup_command(mut self, command: impl Into<String>) -> Self {
+        self.setup_command = Some(command.into());
+        self
+    }
+
     fn settings(&self, app: &Registrar) -> Settings {
         let config = app.config();
         let central = config.database.default.clone();
@@ -106,6 +140,13 @@ impl TenancyServiceProvider {
                 .section::<framework_gaps::tenant_processes::TenantProcess>()
                 .tenant(),
             program: self.program.clone(),
+            subdomain_base: self.subdomains_of.clone().or_else(|| {
+                url::Url::parse(&config.app.url)
+                    .ok()
+                    .and_then(|url| url.domain().map(str::to_owned))
+            }),
+            reserved: self.reserved.clone(),
+            setup_command: self.setup_command.clone(),
         }
     }
 

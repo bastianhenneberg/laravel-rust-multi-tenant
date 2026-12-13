@@ -527,8 +527,17 @@ async fn migrate(
             };
             vec![found]
         }
-        // A suspended tenant too, so it has the current tables once it's active again.
-        None => central(async { Tenant::query().order_by(Tenant::id.asc()).get().await }).await?,
+        // A suspended tenant too, so it has the current tables once it's active again; one being made migrates itself.
+        None => {
+            central(async {
+                Tenant::query()
+                    .filter(Tenant::status.ne(TenantStatus::Provisioning))
+                    .order_by(Tenant::id.asc())
+                    .get()
+                    .await
+            })
+            .await?
+        }
     };
     let arguments = ["migrate", "--force", "--no-interaction"].map(str::to_owned);
     let mut failures = Failures::new(60);
@@ -607,8 +616,8 @@ async fn linked_process(tenant: &Tenant, settings: &Settings, arguments: &[Strin
 }
 
 /// The application, started again for `tenant` with `arguments`, its links on `host`, or on the application's own
-/// without one.
-fn tenant_process(
+/// without one. The connection that makes tenants stays out of its environment.
+pub(crate) fn tenant_process(
     tenant: &Tenant,
     settings: &Settings,
     arguments: &[String],
@@ -639,6 +648,7 @@ fn tenant_process(
         .path(&config.app.base_path)
         .forever()
         .quietly()
+        .remove_env(crate::provision::PROVISION_URL)
         .env("DATABASE_URL", url)
         .env("DB_MAX_CONNECTIONS", "1")
         .env("APP_URL", app_url.as_str().trim_end_matches('/'))

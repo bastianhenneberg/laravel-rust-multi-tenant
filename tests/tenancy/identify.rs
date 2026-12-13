@@ -79,6 +79,23 @@ async fn a_suspended_tenant_answers_unavailable(app: Application) {
     acme.drop().await;
 }
 
+#[laravel::test(app = common::create)]
+async fn a_tenant_still_being_made_answers_not_found(app: Application) {
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let mut tenant: Tenant = acme.tenant.clone();
+    update!(tenant {
+        status: TenantStatus::Provisioning
+    })
+    .await
+    .unwrap();
+
+    app.get("/api/whoami")
+        .header("host", "acme.example.test")
+        .await
+        .assert_status(404);
+    acme.drop().await;
+}
+
 #[laravel::test(app = common::in_production)]
 async fn a_customers_own_domain_gets_past_the_frameworks_host_check(app: Application) {
     let admin = common::server("postgres");

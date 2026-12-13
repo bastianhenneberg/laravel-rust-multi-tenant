@@ -5,4 +5,5 @@ mod boot;
 mod common;
 mod identify;
 mod processes;
+mod provision;
 mod scope;

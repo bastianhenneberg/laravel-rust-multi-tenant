@@ -71,6 +71,31 @@ pub fn with_processes() -> Application {
 /// [`with_processes`] whose tenants' processes run the shell lines `before` first, with the command in `$1`, as
 /// `exit 1` to fail or `exec sleep 600` to hang.
 pub fn with_processes_through(before: &str) -> Application {
+    processes_app(before, |provider| provider).create()
+}
+
+/// [`with_processes`] that makes tenants under `tenants.test`, with the setup command `tenant:setup`.
+pub fn with_provisioning() -> Application {
+    with_provisioning_through("")
+}
+
+/// [`with_provisioning`] whose tenants' processes run the shell lines `before` first, as [`with_processes_through`].
+pub fn with_provisioning_through(before: &str) -> Application {
+    processes_app(before, provisioning).create()
+}
+
+/// [`with_provisioning`] whose provisioning connection is `url`, which an empty one leaves out.
+pub fn with_provisioning_at(url: &str) -> Application {
+    processes_app("", provisioning)
+        .with_env("TENANCY_PROVISION_DATABASE_URL", url)
+        .create()
+}
+
+fn provisioning(provider: TenancyServiceProvider) -> TenancyServiceProvider {
+    provider.setup_command("tenant:setup").subdomains_of("tenants.test")
+}
+
+fn processes_app(before: &str, adjust: fn(TenancyServiceProvider) -> TenancyServiceProvider) -> ApplicationBuilder {
     let url = std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL");
     let base = url.rsplit_once('/').expect("DATABASE_URL names a database").0;
     let program = std::env::current_exe().expect("the test program has a path");
@@ -78,17 +103,37 @@ pub fn with_processes_through(before: &str) -> Application {
         r#"{before}
 TENANCY_TEST_COMMAND="$*" exec "$0" --exact processes::child --nocapture --test-threads=1"#
     );
+    let central = process_database();
     processes(move || {
-        TenancyServiceProvider::new().program([
+        adjust(TenancyServiceProvider::new().program([
             "sh".into(),
             "-c".into(),
             script.clone().into(),
             program.clone().into_os_string(),
-        ])
+        ]))
     })
-    .with_env("DATABASE_URL", format!("{base}/{}", process_database()))
-    .create()
+    .with_env("DATABASE_URL", format!("{base}/{central}"))
+    .with_env(
+        "TENANCY_PROVISION_DATABASE_URL",
+        provisioning_url(&provisioner(&central)),
+    )
 }
+
+/// The role that makes the tenants of the central database `central`: no superuser, as on a real server.
+pub fn provisioner(central: &str) -> String {
+    central.replace("_processes", "_provisioner")
+}
+
+/// The provisioning connection as `role`.
+pub fn provisioning_url(role: &str) -> String {
+    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL")).unwrap();
+    url.set_username(role).unwrap();
+    url.set_password(Some(PROVISIONER_PASSWORD)).unwrap();
+    url.set_path("postgres");
+    String::from(url)
+}
+
+pub const PROVISIONER_PASSWORD: &str = "provisioner secret";
 
 /// A central database name of [`with_processes`] for each test, as their tests run at once.
 fn process_database() -> String {
@@ -118,6 +163,9 @@ fn processes(provider: impl Fn() -> TenancyServiceProvider + 'static) -> Applica
         })
         .with_schedule(|schedule, _| {
             schedule.call(note_the_minute).every_minute();
+        })
+        .with_commands(|commands, _| {
+            commands.discover(env!("CARGO_CRATE_NAME"));
         })
         .with_errors(|errors, _| {
             errors.report_all(|error| REPORTED.lock().unwrap().push(error.to_string()));

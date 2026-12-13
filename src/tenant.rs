@@ -49,6 +49,8 @@ pub enum TenantStatus {
     Active,
     /// Its hosts answer `503`; its database stays as it is.
     Suspended,
+    /// It is being made: its hosts answer `404`, and no command looks at it.
+    Provisioning,
 }
 
 /// A host a tenant answers at.

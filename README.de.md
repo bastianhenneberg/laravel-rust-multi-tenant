@@ -22,7 +22,7 @@ providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"])
 
 - Laravel for Rust 0.3 mit PostgreSQL. `DATABASE_URL` nennt die zentrale Datenbank, als URL mit dem Schema `postgres`.
 - Sitzung, Standard-Cache, Standard-Queue (oder `sync`), Feature-Speicher und Standard-Workflow-Speicher auf der Datenbank, keiner auf einer eigenen Verbindung; `SESSION_DOMAIN` nicht gesetzt; Broadcasting `log` oder aus.
-- Zum Anlegen von Mandanten eine Rolle, die Datenbanken und Rollen anlegen darf (eine spätere Version legt Mandanten an; heute legst du sie selbst an).
+- Zum Anlegen von Mandanten eine Rolle, die Datenbanken und Rollen anlegen darf, kein Superuser (siehe 4.).
 
 ## 1. Installieren
 
@@ -54,33 +54,47 @@ Die zentrale Datenbank bekommt `tenants` und `tenant_domains` neben deinen eigen
 
 ## 4. Ein Mandant
 
-Ein Mandant ist eine Zeile in `tenants` mit dem Namen seiner Datenbank und seiner Rolle, dem Passwort der Rolle, verschlüsselt mit dem Schlüssel der Anwendung, und mindestens einer verifizierten Zeile in `tenant_domains`. Datenbank und Rolle legst du heute selbst an:
+```sh
+laravel tenants:create acme --name "Acme GmbH" --admin chefin@acme.example
+```
+
+Das legt den Mandanten `acme` an, erreichbar unter `acme.<Host aus APP_URL>`, in dieser Reihenfolge:
+
+1. seine Zeile und seine Subdomain, verifiziert und primär, in der zentralen Datenbank, noch `provisioning`: sein Host antwortet `404`, und kein Befehl sieht ihn an;
+2. eine Rolle `<zentrale Datenbank>_acme`, die sich anmelden darf und sonst nichts, mit einem Passwort aus 32 Zufallszeichen, verschlüsselt in der Zeile und an PostgreSQL nur als SCRAM-Verifier gegeben;
+3. eine Datenbank gleichen Namens, die der Rolle gehört und allen anderen verschlossen ist (`REVOKE CONNECT, TEMPORARY … FROM PUBLIC`);
+4. die Migrationen der Anwendung, im Prozess des Mandanten;
+5. der Einrichtungsbefehl der Anwendung, wenn sie einen nennt, im Prozess des Mandanten;
+6. der Status `active`.
+
+Scheitert ein Schritt, wird wieder gelöscht, was dieser Lauf angelegt hat, und die Meldung nennt den Schritt; was ein Lauf nicht angelegt hat, bleibt unberührt. Der Slug ist ein DNS-Label aus 1 bis 30 Zeichen, a bis z, 0 bis 9 und `-`, und der Name der Datenbank muss in die 63 Byte von PostgreSQL passen; `www`, `admin`, `api`, die üblichen Labels für Mail- und Nameserver und das erste Label jedes zentralen Hosts sind vergeben. Slug, Datenbank und Rolle ändern sich nie; das erzwingt die Tabelle.
+
+Rollen und Datenbanken anzulegen braucht Rechte, die die Anwendung nicht haben darf, während sie Anfragen beantwortet. Sie kommen mit einer eigenen Verbindung, auf dem Server der zentralen Verbindung, die nur die Konsole und das zentrale `queue:work` bekommen:
 
 ```sql
-CREATE ROLE tenant_acme LOGIN PASSWORD '...';
-CREATE DATABASE tenant_acme OWNER tenant_acme;
-REVOKE CONNECT ON DATABASE tenant_acme FROM PUBLIC;
+CREATE ROLE tenancy_provisioner LOGIN CREATEDB CREATEROLE PASSWORD '...';
 ```
 
-```rust,ignore
-let tenant = create!(Tenant {
-    slug: "acme",
-    name: "Acme",
-    status: TenantStatus::Active,
-    database: "tenant_acme",
-    db_username: "tenant_acme",
-    db_password: &password,
-})
-.await?;
-create!(TenantDomain {
-    tenant_id: tenant.id,
-    host: "acme.example.com",
-    kind: DomainKind::Subdomain,
-    is_primary: true,
-    verified_at: Some(Timestamp::now()),
-})
-.await?;
+```sh
+TENANCY_PROVISION_DATABASE_URL=postgres://tenancy_provisioner:...@db.example.com/postgres
 ```
+
+Kein Superuser: Die Rolle legt die Rolle jedes Mandanten an, handelt nur als sie, solange sie deren Datenbank anlegt, und gibt sie danach wieder ab, kann die Datenbank eines Mandanten also hinterher nicht öffnen. Der Prozess eines Mandanten bekommt die Variable nie.
+
+```rust,ignore
+TenancyServiceProvider::new()
+    .subdomains_of("example.com")       // acme.example.com statt einer Subdomain des Hosts aus APP_URL
+    .reserved(["billing", "status"])    // weitere Labels, die kein Mandant bekommt
+    .setup_command("tenant:setup")      // läuft im Prozess des neuen Mandanten, mit --admin <E-Mail>
+```
+
+Der Einrichtungsbefehl gehört der Anwendung: Im Prozess des Mandanten kann er das Konto des ersten Administrators ohne Passwort anlegen und ihm den Link zum ersten Passwort schicken, der dann auf den eigenen Host des Mandanten zeigt. Ohne Einrichtungsbefehl wird `--admin` abgelehnt. Eine Seite, die nicht warten soll, schickt `ProvisionTenant::new(NewTenant::new("acme", "Acme GmbH").admin(email))` an die zentrale Queue oder ruft `create` direkt auf.
+
+| Befehl | Tut |
+| --- | --- |
+| `tenants:create <slug> --name <Name> [--admin <E-Mail>]` | Legt einen Mandanten an, wie oben; gibt seinen Host aus, nie sein Passwort |
+| `tenants:list` | Id, Slug, Name, Status, primärer Host und Datenbank jedes Mandanten, auch eines, den ein gescheitertes Aufräumen auf `provisioning` ließ |
+| `tenants:suspend <slug>` / `tenants:activate <slug>` | Seine Hosts antworten `503`, und kein Worker oder Planer läuft für ihn / er antwortet wieder |
 
 ## Kein Schalter zur Laufzeit
 
@@ -138,6 +152,7 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 - Die Verbindung eines Mandanten übernimmt aus der zentralen URL nur, wie der Server sicher zu erreichen ist (`sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`), und keine der ersten Anweisungen der zentralen Verbindung (`init_sql`).
 - Das Passwort der Rolle ist mit dem Schlüssel der Anwendung verschlüsselt. Nach einem neuen Schlüssel den alten in `APP_PREVIOUS_KEYS` behalten, bis jeder Mandant neu gespeichert ist.
 - Nur PostgreSQL: Ein Mandant ist eine Datenbank und eine Rolle auf dem Server der zentralen Verbindung.
+- Noch löscht kein Befehl einen Mandanten. Bis einer erst seine Daten exportiert und wartet, bevor er etwas löscht: Datenbank und Rolle von Hand löschen, dann die Zeile des Mandanten.
 - `tenants:work` bedient die mit `--queue` genannten Queues der Standard-Queue-Verbindung. Ein Job auf einer anderen Queue oder Verbindung läuft in keinem Prozess eines Mandanten.
 - Der Prozess eines Mandanten braucht die zentrale Verbindung als `DATABASE_URL`, nicht als getypte Optionen. Andere Verbindungen, die die Anwendung benennt, bleiben wie konfiguriert, auch im Prozess eines Mandanten.
 - `Tenant::query()` selbst läuft auf der Verbindung, die dort Standard ist, wo es aufgerufen wird; `Tenant::serving` und `Tenant::find_central` lesen immer die zentrale Datenbank.

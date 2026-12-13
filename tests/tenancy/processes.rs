@@ -66,10 +66,10 @@ async fn child(app: Application) {
 }
 
 /// The central database of [`common::with_processes`], made before the test and dropped after it.
-struct Central(String);
+pub(crate) struct Central(pub(crate) String);
 
 impl Central {
-    async fn make(app: &Application) -> Self {
+    pub(crate) async fn make(app: &Application) -> Self {
         let config = laravel::config();
         let Some(Source::Url(url)) = config
             .database
@@ -85,7 +85,7 @@ impl Central {
         Self(name)
     }
 
-    async fn drop(self) {
+    pub(crate) async fn drop(self) {
         db::manager().disconnect(&laravel::config().database.default);
         common::sql(
             &common::server("postgres"),
@@ -774,6 +774,23 @@ async fn a_suspended_tenant_without_a_host_is_migrated_too(app: Application) {
     }
     gone.drop().await;
     acme.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::with_processes)]
+async fn a_tenant_still_being_made_is_left_to_its_making(app: Application) {
+    let central = Central::make(&app).await;
+    let mut half = TestTenant::at("half", "half.example.test", true).await;
+    update!(half.tenant { status: laravel_rust_tenancy::TenantStatus::Provisioning })
+        .await
+        .unwrap();
+
+    app.command("tenants:migrate")
+        .await
+        .assert_successful()
+        .assert_error_output_missing("half");
+
+    half.drop().await;
     central.drop().await;
 }
 

@@ -2119,6 +2119,7 @@ name = "laravel-rust-tenancy"
 version = "0.1.0"
 dependencies = [
  "laravel-rust",
+ "postgres-protocol",
  "serde",
  "serde_json",
  "url",

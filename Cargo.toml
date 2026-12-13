@@ -24,6 +24,9 @@ laravel-rust = { version = "0.3.0", default-features = false, features = ["datab
 # serde (MIT/Apache-2.0) comes with the framework: a tenant's status is stored by its name, the current tenant kept in
 # the request's context.
 serde = { version = "1", features = ["derive"] }
+# postgres-protocol (MIT/Apache-2.0, the rust-postgres project) comes with the framework's PostgreSQL driver: a new
+# tenant's role gets its password as a SCRAM verifier, so the password itself is in no statement a server log keeps.
+postgres-protocol = "0.6"
 # url (MIT/Apache-2.0, the servo project's WHATWG parser) comes with the framework through sqlx: a tenant's connection
 # is the central one's URL with the tenant's database, user and password, each percent-encoded as libpq reads it.
 url = "2"

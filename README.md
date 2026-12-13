@@ -22,7 +22,7 @@ providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"])
 
 - Laravel for Rust 0.3 with PostgreSQL. `DATABASE_URL` names the central database, a URL with the `postgres` scheme.
 - The session, the default cache store, the default queue connection (or `sync`), the feature store and the default workflow store on the database, none of them on a connection of its own; `SESSION_DOMAIN` unset; broadcasting `log` or off.
-- To make tenants: a role that may create databases and roles (a later version makes tenants; today you make them yourself).
+- To make tenants: a role that may create databases and roles, no superuser (see 4.).
 
 ## 1. Install
 
@@ -54,33 +54,47 @@ The central database gets `tenants` and `tenant_domains` next to your own tables
 
 ## 4. A tenant
 
-A tenant is a row in `tenants` with the name of its database and its role, the role's password encrypted with the application's key, and at least one verified row in `tenant_domains`. Today you make the database and role yourself:
+```sh
+laravel tenants:create acme --name "Acme GmbH" --admin boss@acme.example
+```
+
+This makes the tenant `acme`, ready at `acme.<host of APP_URL>`, in order:
+
+1. its row and its subdomain, verified and primary, in the central database, still `provisioning`: its host answers `404`, and no command looks at it;
+2. a role `<central database>_acme` that may sign in and do nothing else, with a password of 32 random characters, encrypted in the row and given to PostgreSQL only as a SCRAM verifier;
+3. a database of the same name, owned by the role and closed to every other (`REVOKE CONNECT, TEMPORARY … FROM PUBLIC`);
+4. the application's migrations, in the tenant's process;
+5. the application's setup command, if it named one, in the tenant's process;
+6. the status `active`.
+
+When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is touched. The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and the database's name has to stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server labels and the first label of each central host are reserved. The slug, the database and the role never change, which the table enforces.
+
+Making roles and databases takes rights the application must not have while it serves requests. They come with a connection of their own, on the central connection's server, which only the console and the central `queue:work` get:
 
 ```sql
-CREATE ROLE tenant_acme LOGIN PASSWORD '...';
-CREATE DATABASE tenant_acme OWNER tenant_acme;
-REVOKE CONNECT ON DATABASE tenant_acme FROM PUBLIC;
+CREATE ROLE tenancy_provisioner LOGIN CREATEDB CREATEROLE PASSWORD '...';
 ```
 
-```rust,ignore
-let tenant = create!(Tenant {
-    slug: "acme",
-    name: "Acme",
-    status: TenantStatus::Active,
-    database: "tenant_acme",
-    db_username: "tenant_acme",
-    db_password: &password,
-})
-.await?;
-create!(TenantDomain {
-    tenant_id: tenant.id,
-    host: "acme.example.com",
-    kind: DomainKind::Subdomain,
-    is_primary: true,
-    verified_at: Some(Timestamp::now()),
-})
-.await?;
+```sh
+TENANCY_PROVISION_DATABASE_URL=postgres://tenancy_provisioner:...@db.example.com/postgres
 ```
+
+No superuser: the role makes each tenant's role, acts as it only while it makes its database, and gives it up again, so it can't open a tenant's database afterwards. A tenant's process never gets the variable.
+
+```rust,ignore
+TenancyServiceProvider::new()
+    .subdomains_of("example.com")       // acme.example.com instead of a subdomain of APP_URL's host
+    .reserved(["billing", "status"])    // more labels no tenant gets
+    .setup_command("tenant:setup")      // run in the new tenant's process, with --admin <email>
+```
+
+The setup command is the application's: in the tenant's process it can make the first administrator's account without a password and mail them the link to their first password, which then points to the tenant's own host. Without a setup command, `--admin` is refused. A page that shouldn't wait dispatches `ProvisionTenant::new(NewTenant::new("acme", "Acme GmbH").admin(email))` to the central queue, or calls `create` directly.
+
+| Command | Does |
+| --- | --- |
+| `tenants:create <slug> --name <name> [--admin <email>]` | Makes a tenant, as above; prints its host, never its password |
+| `tenants:list` | Id, slug, name, status, primary host and database of each tenant, one left `provisioning` by a failed cleanup too |
+| `tenants:suspend <slug>` / `tenants:activate <slug>` | Its hosts answer `503`, and no worker or scheduler runs for it / it answers again |
 
 ## No switch at run time
 
@@ -138,6 +152,7 @@ Some of what tenants need, Laravel for Rust 0.3 doesn't offer yet. The package s
 - A tenant's connection keeps from the central URL only how to reach the server safely (`sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`), and none of the central connection's first statements (`init_sql`).
 - The role's password is encrypted with the application's key. After a new key, keep the old one in `APP_PREVIOUS_KEYS` until every tenant was saved again.
 - PostgreSQL only: a tenant is a database and a role on the central connection's server.
+- No command deletes a tenant yet. Until one exports its data first and waits before it drops anything, drop the database and the role by hand, then the tenant's row.
 - `tenants:work` works the queues named with `--queue` on the default queue connection. A job on another queue, or on another connection, doesn't run in a tenant's process.
 - A tenant's process needs the central connection as `DATABASE_URL`, not as typed options. Other connections the application names stay as configured, also in a tenant's process.
 - `Tenant::query()` itself runs on the connection that is the default where it is called; `Tenant::serving` and `Tenant::find_central` always read the central database.
