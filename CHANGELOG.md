@@ -15,8 +15,8 @@ All notable changes to this crate are documented here. The format follows
 - `tenants:work`, `tenants:schedule` and `tenants:migrate`: a tenant's jobs, scheduled tasks and migrations, each in a
   process of the application started for the tenant. A job queued as a tenant marks it in the central database, so no
   process or connection waits per tenant; after each process of a tenant, and hourly for all, the time of its next job
-  is noted again. A tenant whose process fails is reported and tried again later each time, without holding up the
-  others; a worker makes way for waiting tenants after `--max-time`, and a scheduler still running is not started
+  is noted again. A tenant whose process fails is reported and tried again later each time (`--backoff`), also while
+  new jobs come in, without holding up the others; a worker makes way for waiting tenants after `--max-time`, and a scheduler still running is not started
   again. A tenant's process refuses to start unless it runs as the tenant's role on the tenant's database.
   `TenancyServiceProvider::program` names the program they start.
 - `Tenant::primary_host`, and `current` in a tenant's process.

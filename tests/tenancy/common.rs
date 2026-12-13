@@ -1,5 +1,6 @@
 //! A small application with tenants, and tenants with databases of their own on the test's PostgreSQL server.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use laravel::config::database::ConnectionConfig;
@@ -118,6 +119,9 @@ fn processes(provider: impl Fn() -> TenancyServiceProvider + 'static) -> Applica
         .with_schedule(|schedule, _| {
             schedule.call(note_the_minute).every_minute();
         })
+        .with_errors(|errors, _| {
+            errors.report_all(|error| REPORTED.lock().unwrap().push(error.to_string()));
+        })
         .with_envs([
             ("APP_URL", "http://central.test"),
             ("CACHE_STORE", "database"),
@@ -126,6 +130,19 @@ fn processes(provider: impl Fn() -> TenancyServiceProvider + 'static) -> Applica
             ("FEATURE_STORE", "database"),
             ("WORKFLOW_STORE", "database"),
         ])
+}
+
+/// What the applications of [`with_processes`] reported, from every test that runs at once.
+static REPORTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The reports so far that contain `text`.
+pub fn reported(text: &str) -> usize {
+    REPORTED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|report| report.contains(text))
+        .count()
 }
 
 /// What a tenant's scheduled task does: notes who it ran as, and queues a job.

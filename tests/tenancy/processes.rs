@@ -595,6 +595,14 @@ fn starts_file(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("tenancy-test-{}-{name}", std::process::id()))
 }
 
+/// The starts noted in [`starts_file`] so far, one line each.
+fn starts_so_far(name: &str) -> usize {
+    std::fs::read_to_string(starts_file(name))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
 /// The starts noted in [`starts_file`], one line each; the file goes.
 fn starts(name: &str) -> Vec<String> {
     let file = starts_file(name);
@@ -605,12 +613,57 @@ fn starts(name: &str) -> Vec<String> {
 
 /// Tenants' processes whose worker fails at once, before it takes a job.
 fn failing_worker() -> Application {
-    let file = starts_file("failing-worker");
+    worker_failing_into("failing-worker")
+}
+
+/// [`failing_worker`] for a third test, with a file of its own.
+fn worker_failing_for_the_look() -> Application {
+    worker_failing_into("failing-for-the-look")
+}
+
+/// [`failing_worker`] for a second test, with a file of its own.
+fn failing_worker_with_traffic() -> Application {
+    worker_failing_into("failing-worker-with-traffic")
+}
+
+fn worker_failing_into(name: &str) -> Application {
+    let file = starts_file(name);
     let _ = std::fs::remove_file(&file);
     common::with_processes_through(&format!(
         r#"if [ "$1" = queue:work ]; then echo "$TENANCY_TENANT_SLUG" >> '{}'; exit 1; fi"#,
         file.display()
     ))
+}
+
+/// Tenants' processes whose worker fails at every start but the third.
+fn worker_that_recovers_once() -> Application {
+    let file = starts_file("recovers-once");
+    let _ = std::fs::remove_file(&file);
+    common::with_processes_through(&format!(
+        r#"if [ "$1" = queue:work ]; then n=$(( $(wc -l 2>/dev/null < '{file}' || echo 0) + 1 )); echo "$n" >> '{file}'; [ "$n" = 3 ] || exit 1; fi"#,
+        file = file.display()
+    ))
+}
+
+/// Tenants' processes whose scheduler fails at once.
+fn failing_scheduler() -> Application {
+    let file = starts_file("failing-scheduler");
+    let _ = std::fs::remove_file(&file);
+    common::with_processes_through(&format!(
+        r#"if [ "$1" = schedule:run ]; then echo "$TENANCY_TENANT_SLUG" >> '{}'; exit 1; fi"#,
+        file.display()
+    ))
+}
+
+/// Polls `check` every 100 ms, for at most `seconds`.
+async fn until(seconds: u64, check: impl AsyncFn() -> bool) -> bool {
+    for _ in 0..seconds * 10 {
+        if check().await {
+            return true;
+        }
+        laravel::task::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
 }
 
 /// Tenants' processes whose scheduler hangs for acme.
@@ -686,10 +739,16 @@ async fn a_scheduler_past_its_time_is_stopped(app: Application) {
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     app.command("tenants:migrate").await.assert_successful();
 
+    let started = std::time::Instant::now();
     app.command("tenants:schedule --once --timeout 1")
         .await
         .assert_successful()
         .assert_error_output_contains("The scheduler of tenant `acme` ran too long and was stopped.");
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "the limit is in seconds"
+    );
 
     acme.drop().await;
     central.drop().await;
@@ -846,4 +905,156 @@ async fn a_tenants_process_without_its_role_and_database_does_not_start(_app: Ap
         fault.contains("needs `TENANCY_TENANT_ROLE` and `TENANCY_TENANT_DATABASE`"),
         "{fault}"
     );
+}
+
+#[laravel::test(app = failing_worker_with_traffic)]
+async fn new_jobs_do_not_cut_a_failing_workers_wait_short(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    dispatch(&acme, "first", 0).await;
+    wait_for_request(&acme).await;
+    let tenant = acme.tenant.clone();
+    let traffic = laravel::task::spawn(async move {
+        for index in 0..10 {
+            laravel::task::sleep(std::time::Duration::from_millis(500)).await;
+            let body = format!("traffic {index}");
+            run(&tenant, async { SlowNote { body, millis: 0 }.dispatch().await })
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        // As a scheduler's or migration's look at the tenant would.
+        let id = tenant.id;
+        db::query!("UPDATE tenants SET work_requested_at = now() - interval '1 minute' WHERE id = {id}")
+            .update()
+            .await
+            .unwrap();
+        laravel::task::sleep(std::time::Duration::from_secs(1)).await;
+    });
+
+    let ended = ends_within(&app, "tenants:work --recheck 0", 7).await;
+    traffic.await.unwrap();
+
+    assert!(!ended);
+    assert_eq!(
+        starts("failing-worker-with-traffic"),
+        ["acme"],
+        "the failed worker waits its minute"
+    );
+    acme.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = worker_that_recovers_once)]
+async fn a_worker_that_succeeds_starts_its_waits_over(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    dispatch(&acme, "first", 0).await;
+    wait_for_request(&acme).await;
+    let check = async {
+        // Fails after 1 s and after 2 s more, then runs the job.
+        assert!(
+            until(15, async || starts_so_far("recovers-once") == 3
+                && jobs(&acme).await == 0)
+            .await
+        );
+        // Until the worker that ran the job ended.
+        laravel::task::sleep(std::time::Duration::from_secs(1)).await;
+        dispatch(&acme, "second", 0).await;
+        assert!(until(10, async || starts_so_far("recovers-once") == 4).await);
+        until(3, async || {
+            requested_at(&acme).await.is_some_and(|at| at > Timestamp::now())
+        })
+        .await;
+        requested_at(&acme).await
+    };
+
+    let again = laravel::task::select! {
+        _ = app.command("tenants:work --recheck 0 --backoff 1").into_future() => None,
+        again = check => again,
+    };
+
+    let again = again.expect("the fourth failure asks again later");
+    assert!(
+        again <= Timestamp::now() + 3.seconds(),
+        "the wait began again at a second: {again}"
+    );
+    assert_eq!(starts("recovers-once").len(), 4);
+    acme.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = failing_scheduler)]
+async fn a_failing_scheduler_waits_before_it_runs_again(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    let into_next_minute = 63 - Timestamp::now().as_second().rem_euclid(60);
+
+    let ended = ends_within(&app, "tenants:schedule", u64::try_from(into_next_minute).unwrap()).await;
+
+    assert!(!ended);
+    assert_eq!(
+        starts("failing-scheduler"),
+        ["acme"],
+        "the next minute leaves the failed scheduler out"
+    );
+    acme.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::with_processes)]
+async fn a_scheduler_that_cannot_start_waits_before_it_is_tried_again(app: Application) {
+    let central = Central::make(&app).await;
+    let unhosted = TestTenant::at("unhosted", "unhosted.example.test", false).await;
+    app.command("tenants:migrate").await.assert_successful();
+    let into_next_minute = 63 - Timestamp::now().as_second().rem_euclid(60);
+
+    let ended = ends_within(&app, "tenants:schedule", u64::try_from(into_next_minute).unwrap()).await;
+
+    assert!(!ended);
+    assert_eq!(
+        common::reported("The scheduler of tenant `unhosted` couldn't start"),
+        1,
+        "the failure goes to the error handler, and the next minute leaves the tenant out"
+    );
+    unhosted.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = worker_failing_for_the_look)]
+async fn a_failing_worker_lets_tenants_work_stop_when_empty(app: Application) {
+    let central = Central::make(&app).await;
+    // globex first, so the look at every tenant comes to acme after its worker failed.
+    let globex = TestTenant::at("globex", "shop.globex.test", true).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+    dispatch(&acme, "stuck", 0).await;
+    wait_for_request(&acme).await;
+
+    let ended = ends_within(&app, "tenants:work --stop-when-empty", 15).await;
+
+    assert!(ended, "the waiting tenant kept the worker command from stopping");
+    assert_eq!(starts("failing-for-the-look"), ["acme"]);
+    acme.drop().await;
+    globex.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::with_processes)]
+async fn a_scheduler_without_a_timeout_runs_until_it_ends(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    app.command("tenants:migrate").await.assert_successful();
+
+    app.command("tenants:schedule --once --timeout 0")
+        .await
+        .assert_successful()
+        .assert_error_output_missing("ran too long");
+
+    assert!(notes(&acme).await.contains(&"scheduled for acme".to_owned()));
+    acme.drop().await;
+    central.drop().await;
 }
