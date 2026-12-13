@@ -173,7 +173,8 @@ pub async fn discard(slug: &str) -> laravel::Result<()> {
             format!("tenant `{slug}` is being made right now"),
         ));
     };
-    // What was read before the lock may be out of date: a run can have finished in between.
+    // What was read before the lock may be out of date: a run can have finished in between. `remove` checks again,
+    // as it does for a run's own way back; this check answers `422` before anything is looked at.
     if !lock.still_half_made(tenant.id).await? {
         lock.release().await;
         return Err(laravel::abort_with(

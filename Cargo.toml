@@ -30,6 +30,11 @@ postgres-protocol = "0.6"
 # url (MIT/Apache-2.0, the servo project's WHATWG parser) comes with the framework through sqlx: a tenant's connection
 # is the central one's URL with the tenant's database, user and password, each percent-encoded as libpq reads it.
 url = "2"
+# hickory-resolver (MIT/Apache-2.0, the successor of trust-dns, the maintained DNS resolver of the Rust ecosystem): a
+# customer's domain proves it is theirs with a TXT record, and neither the framework nor `tokio::net::lookup_host` asks
+# for TXT. Without its default features: no DNSSEC and no encrypted transports, only the system's name servers over
+# tokio. The tests' name server uses the `proto` it brings along.
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["system-config", "tokio"] }
 
 [dev-dependencies]
 # The test routes answer JSON, as the framework does.

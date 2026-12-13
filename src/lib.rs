@@ -23,6 +23,7 @@
 
 mod commands;
 mod connection;
+mod domains;
 mod framework_gaps;
 mod identify;
 mod provision;
@@ -32,6 +33,7 @@ mod stores;
 mod tenant;
 
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::sync::OnceLock;
 
 use laravel::config::{Config, Env};
@@ -39,6 +41,7 @@ use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
 pub use connection::{connection_name, forget};
+pub use domains::{DomainChecks, DomainLapsed, PROOF_LABEL, Verification};
 pub use provision::{NewTenant, ProvisionTenant, create, discard};
 pub use scope::{CurrentTenant, current, run};
 pub use tenant::{DomainKind, Tenant, TenantDomain, TenantStatus};
@@ -57,6 +60,9 @@ pub struct TenancyServiceProvider {
     subdomains_of: Option<String>,
     reserved: Vec<String>,
     setup_command: Option<String>,
+    domain_checks: DomainChecks,
+    nameservers: Vec<SocketAddr>,
+    tls_asks_per_second: Option<u32>,
     fault: OnceLock<String>,
 }
 
@@ -119,12 +125,37 @@ impl TenancyServiceProvider {
         self
     }
 
+    /// How often the tenants' own domains are checked, instead of a new one every 10 minutes for 72 hours, a proven one
+    /// daily, and one whose record is gone for 7 days no longer answering.
+    #[must_use]
+    pub const fn domain_checks(mut self, checks: DomainChecks) -> Self {
+        self.domain_checks = checks;
+        self
+    }
+
+    /// The DNS servers the domain checks ask, such as `"192.0.2.53:53".parse()?`, instead of the system's: for a server
+    /// whose own resolver sees a split view of DNS.
+    #[must_use]
+    pub fn nameservers(mut self, servers: impl IntoIterator<Item = SocketAddr>) -> Self {
+        self.nameservers = servers.into_iter().collect();
+        self
+    }
+
+    /// The questions `/tenancy/tls-ask` answers each second at most, 20 unless set; past that it answers `429`, which a
+    /// web server takes as no.
+    #[must_use]
+    pub const fn tls_asks_per_second(mut self, asks: u32) -> Self {
+        self.tls_asks_per_second = Some(asks);
+        self
+    }
+
     fn settings(&self, app: &Registrar) -> Settings {
         let config = app.config();
         let central = config.database.default.clone();
+        let app_url = url::Url::parse(&config.app.url).ok();
         let central_hosts = if self.central_hosts.is_empty() {
-            url::Url::parse(&config.app.url)
-                .ok()
+            app_url
+                .as_ref()
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .into_iter()
                 .collect()
@@ -133,6 +164,9 @@ impl TenancyServiceProvider {
         };
         Settings {
             central_hosts,
+            scheme: app_url
+                .as_ref()
+                .map_or_else(|| Settings::default().scheme, |url| url.scheme().to_owned()),
             pool_size: self.pool_size.unwrap_or(Settings::default().pool_size),
             base: config.database.connections.get(&central).cloned(),
             central,
@@ -140,13 +174,17 @@ impl TenancyServiceProvider {
                 .section::<framework_gaps::tenant_processes::TenantProcess>()
                 .tenant(),
             program: self.program.clone(),
-            subdomain_base: self.subdomains_of.clone().or_else(|| {
-                url::Url::parse(&config.app.url)
-                    .ok()
-                    .and_then(|url| url.domain().map(str::to_owned))
-            }),
+            subdomain_base: self
+                .subdomains_of
+                .clone()
+                .or_else(|| app_url.as_ref().and_then(|url| url.domain().map(str::to_owned))),
             reserved: self.reserved.clone(),
             setup_command: self.setup_command.clone(),
+            domain_checks: self.domain_checks,
+            nameservers: self.nameservers.clone(),
+            tls_asks_per_second: self
+                .tls_asks_per_second
+                .unwrap_or(Settings::default().tls_asks_per_second),
         }
     }
 
@@ -178,6 +216,12 @@ impl TenancyServiceProvider {
         }
         if settings.pool_size == 0 {
             return Some("a tenant's pool needs at least one connection".to_owned());
+        }
+        if let Some(fault) = settings.domain_checks.fault() {
+            return Some(fault.to_owned());
+        }
+        if settings.tls_asks_per_second == 0 {
+            return Some("`tls_asks_per_second` needs at least 1".to_owned());
         }
         stores::fault(app.config())
     }

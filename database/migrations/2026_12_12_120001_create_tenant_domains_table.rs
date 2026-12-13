@@ -14,6 +14,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.string("verification_token").length(64).nullable();
             table.timestamp("verified_at").nullable();
             table.timestamp("last_checked_at").nullable();
+            // Since when a proven domain's record is gone: after a while the domain no longer answers.
+            table.timestamp("missing_since").nullable();
             table.timestamps();
 
             table.check(
@@ -22,5 +24,10 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             );
             table.index(["tenant_id"]);
         })
-        .await
+        .await?;
+    // A tenant has one primary host at most.
+    tx.query("CREATE UNIQUE INDEX tenant_domains_one_primary ON tenant_domains (tenant_id) WHERE is_primary")
+        .statement()
+        .await?;
+    Ok(())
 }

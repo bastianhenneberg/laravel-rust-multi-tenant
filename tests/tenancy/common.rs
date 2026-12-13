@@ -44,6 +44,68 @@ pub fn create() -> Application {
     configure_with(TenancyServiceProvider::new).refresh_database().create()
 }
 
+/// The application whose domain checks ask the tests' name server, and whose reports [`reported`] counts.
+pub fn with_dns() -> Application {
+    configure_with(|| TenancyServiceProvider::new().nameservers([crate::dns::dns().address()]))
+        .with_errors(|errors, _| {
+            errors.report_all(|error| REPORTED.lock().unwrap().push(error.to_string()));
+        })
+        .refresh_database()
+        .create()
+}
+
+/// The application as it runs behind its web server on the same machine: it trusts the proxy at the loopback
+/// addresses, so the forwarded headers reach it.
+pub fn behind_web_server() -> Application {
+    configure_with(TenancyServiceProvider::new)
+        .with_middleware(|middleware, _| {
+            middleware.trust_proxies(["127.0.0.1", "::1"]);
+        })
+        .refresh_database()
+        .create()
+}
+
+/// The application whose `tls-ask` answers two questions a second.
+pub fn with_few_tls_asks() -> Application {
+    configure_with(|| TenancyServiceProvider::new().tls_asks_per_second(2))
+        .refresh_database()
+        .create()
+}
+
+/// A tenant's rows only, without a database: enough for what happens before a request runs as the tenant. Its
+/// subdomain `<slug>.central.test` is verified and primary.
+pub async fn tenant_row(slug: &str, status: TenantStatus) -> Tenant {
+    let tenant = create!(Tenant {
+        slug: slug,
+        name: format!("Tenant {slug}"),
+        status: status,
+        database: format!("no_database_{slug}"),
+        db_username: format!("no_role_{slug}"),
+        db_password: "unused",
+    })
+    .await
+    .unwrap();
+    create!(TenantDomain {
+        tenant_id: tenant.id,
+        host: format!("{slug}.{CENTRAL}"),
+        kind: DomainKind::Subdomain,
+        is_primary: true,
+        verified_at: Some(Timestamp::now()),
+    })
+    .await
+    .unwrap();
+    tenant
+}
+
+/// What `tls-ask` answers about `domain`, asked as the web server asks.
+pub async fn tls_asked(app: &Application, domain: &str) -> u16 {
+    app.get(format!("/tenancy/tls-ask?domain={domain}"))
+        .header("host", "127.0.0.1:8000")
+        .await
+        .status()
+        .as_u16()
+}
+
 /// The central database of [`in_production`], made by its test.
 pub fn production_database() -> String {
     format!("tenancy_test_{}_production", std::process::id())

@@ -115,3 +115,96 @@ async fn a_customers_own_domain_gets_past_the_frameworks_host_check(app: Applica
     laravel::db::manager().disconnect("postgres");
     common::sql(&admin, format!("DROP DATABASE {central} WITH (FORCE)")).await;
 }
+
+#[laravel::test(app = common::create)]
+async fn a_tenants_other_hosts_lead_to_its_primary_one(app: Application) {
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let id = acme.tenant.id;
+    laravel::db::query!(
+        "INSERT INTO tenant_domains (tenant_id, host, kind, is_primary, verification_token, verified_at) \
+         VALUES ({id}, 'www.acme-shop.test', 'custom', false, 'token', now())"
+    )
+    .insert()
+    .await
+    .unwrap();
+
+    let at_primary = app.get("/api/whoami").header("host", "acme.example.test").await;
+    let posted = app
+        .post("/api/whoami?a=1&b=%2F")
+        .header("host", "WWW.acme-shop.test:8443")
+        .await;
+    let central = app.get("/api/whoami").header("host", CENTRAL).await;
+
+    at_primary
+        .assert_ok()
+        .assert_json(json!({ "tenant": "acme", "note": "note of acme" }));
+    posted
+        .assert_status(308)
+        .assert_header("location", "http://acme.example.test/api/whoami?a=1&b=%2F");
+    central.assert_ok().assert_json(json!({ "tenant": null }));
+    acme.drop().await;
+}
+
+#[laravel::test(app = common::create)]
+async fn the_web_server_may_get_certificates_only_for_hosts_that_answer(app: Application) {
+    let active = common::tenant_row("acme", TenantStatus::Active).await;
+    let suspended = common::tenant_row("halt", TenantStatus::Suspended).await;
+    let making = common::tenant_row("neu", TenantStatus::Provisioning).await;
+    let pending = active.add_domain("pending.zertifikat.test").await.unwrap();
+    drop((suspended, making, pending));
+
+    assert_eq!(common::tls_asked(&app, "acme.central.test").await, 200);
+    assert_eq!(common::tls_asked(&app, "ACME.central.test.").await, 200);
+    assert_eq!(common::tls_asked(&app, CENTRAL).await, 200);
+    assert_eq!(common::tls_asked(&app, "pending.zertifikat.test").await, 404);
+    assert_eq!(common::tls_asked(&app, "halt.central.test").await, 404);
+    assert_eq!(common::tls_asked(&app, "neu.central.test").await, 404);
+    assert_eq!(common::tls_asked(&app, "evil.test").await, 404);
+    assert_eq!(common::tls_asked(&app, "127.0.0.1").await, 404);
+    assert_eq!(common::tls_asked(&app, "").await, 404);
+}
+
+#[laravel::test(app = common::behind_web_server)]
+async fn only_the_web_server_itself_may_ask(app: Application) {
+    common::tenant_row("acme", TenantStatus::Active).await;
+    let ask = "/tenancy/tls-ask?domain=acme.central.test";
+
+    let ipv6 = app.get(ask).header("host", "[::1]:8000").await;
+    let from_outside = app
+        .get(ask)
+        .header("host", "127.0.0.1:8000")
+        .with_ip([203, 0, 113, 5])
+        .await;
+    let central_host = app.get(ask).header("host", CENTRAL).await;
+    let tenant_host = app.get(ask).header("host", "acme.central.test").await;
+    let forwarded = app
+        .get(ask)
+        .header("host", "127.0.0.1:8000")
+        .header("forwarded", "for=203.0.113.5")
+        .await;
+    let forwarded_for = app
+        .get(ask)
+        .header("host", "127.0.0.1:8000")
+        .header("x-forwarded-for", "203.0.113.5")
+        .await;
+    let posted = app.post(ask).header("host", "127.0.0.1:8000").await;
+
+    ipv6.assert_ok();
+    from_outside.assert_status(404);
+    central_host.assert_status(404);
+    tenant_host.assert_status(404);
+    forwarded.assert_status(404);
+    forwarded_for.assert_status(404);
+    posted.assert_status(404);
+}
+
+#[laravel::test(app = common::with_few_tls_asks)]
+async fn the_web_servers_questions_are_limited(app: Application) {
+    let answers = [
+        common::tls_asked(&app, "evil-1.test").await,
+        common::tls_asked(&app, "evil-2.test").await,
+        common::tls_asked(&app, "evil-3.test").await,
+    ];
+
+    assert_eq!(answers, [404, 404, 429]);
+}

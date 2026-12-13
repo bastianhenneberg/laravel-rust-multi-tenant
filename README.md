@@ -67,7 +67,7 @@ This makes the tenant `acme`, ready at `acme.<host of APP_URL>`, in order:
 5. the application's setup command, if it named one, in the tenant's process;
 6. the status `active`.
 
-When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is touched. The steps run in a task of their own, so a caller that stops waiting, as a job past its timeout, doesn't stop them halfway; two runs for one tenant never overlap. A process that is killed does stop them: its tenant stays `provisioning`, a new `tenants:create` for it says so, and `tenants:discard` removes it. A run holds a connection of the central pool for its lock and uses a second one, so the pool needs at least two (`DB_MAX_CONNECTIONS`). The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and the database's name has to stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server labels and the first label of each central host are reserved. The slug, the database and the role never change, which the table enforces.
+When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is touched. The steps run in a task of their own, so a caller that stops waiting, as a job past its timeout, doesn't stop them halfway; two runs for one tenant never overlap. A process that is killed does stop them: its tenant stays `provisioning`, a new `tenants:create` for it says so, and `tenants:discard` removes it. A run holds a connection of the central pool for its lock and uses a second one, so the pool needs at least two (`DB_MAX_CONNECTIONS`). The lock is a transaction open for the whole run, migrations and setup command included: give the central connection a direct connection to PostgreSQL, not PgBouncer in transaction mode, and no `idle_in_transaction_session_timeout` for the application's role that a run could outlast. The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and the database's name has to stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server labels and the first label of each central host are reserved. The slug, the database and the role never change, which the table enforces.
 
 Making roles and databases takes rights the application must not have while it serves requests. They come with a connection of their own, on the central connection's server, which only the console and the central `queue:work` get:
 
@@ -103,6 +103,64 @@ The setup command is the application's: in the tenant's process it can make the 
 | `tenants:list` | Id, slug, name, status, primary host and database of each tenant, one left `provisioning` too |
 | `tenants:discard <slug>` | Removes a tenant left `provisioning`: its database if its role owns it, its role, and its row |
 | `tenants:suspend <slug>` / `tenants:activate <slug>` | Its hosts answer `503`, and no worker or scheduler runs for it / it answers again |
+
+## 5. A customer's own domain
+
+```sh
+laravel tenants:domains:add acme shop.acme.example
+```
+
+The domain answers only once its DNS proves it is the customer's: the command prints a TXT record, `_tenancy.shop.acme.example` with a token of 32 random characters, to create next to the CNAME or A record that points at the application. Until the record shows, the host answers `404`, and the web server gets no certificate for it. A name outside ASCII is kept in Punycode; an IP address, a name with a port, one of the application's own hosts, a name under the tenants' subdomains and a host another tenant has are refused.
+
+`tenants:domains:check` looks at the DNS of the domains that are due. Schedule it centrally every few minutes, next to the application's own tasks:
+
+```rust,ignore
+schedule.command("tenants:domains:check").every_ten_minutes().without_overlapping();
+```
+
+| Domain | Checked |
+| --- | --- |
+| added, not proven yet | every 10 minutes for 72 hours; after that only with `--host`, as when the customer was late |
+| proven | again each day |
+| proven, record gone | still answers for 7 days; then it no longer does, and if it was primary, the tenant's subdomain is again |
+
+A lapsed domain is reported to the application's error handler, and the event `DomainLapsed` lets the application tell the tenant. When its record shows again, the domain answers again, but it doesn't take the primary host back. A name server that gives no answer (a timeout, `SERVFAIL`) changes nothing, so an outage of DNS never takes a domain away. The checks ask the system's name servers, at most 8 at a time, with nothing remembered from one run to the next; the rhythm is the provider's:
+
+```rust,ignore
+TenancyServiceProvider::new()
+    .domain_checks(
+        DomainChecks::new()
+            .new_every(Duration::from_mins(10))       // a new domain, until it shows its record
+            .new_for(Duration::from_hours(72))        // how long a new domain is checked
+            .recheck_every(Duration::from_hours(24))  // a proven one
+            .lapse_after(Duration::from_hours(7 * 24)),
+    )
+    .nameservers(["10.0.0.53:53".parse()?])           // instead of the system's, as for a split DNS
+```
+
+A tenant answers at one primary host: a request to any other host of the tenant, its subdomain included, answers `308` to the same path and query there, before the session or anything else reads it; the method and the body stay. The target comes from the database, never from the request's own host.
+
+| Command | Does |
+| --- | --- |
+| `tenants:domains <slug>` | The tenant's hosts: which is primary, whether each answers, and the TXT record each customer's domain needs |
+| `tenants:domains:add <slug> <host>` | Adds a customer's domain and prints its TXT record |
+| `tenants:domains:primary <host>` | Makes a proven domain the primary host |
+| `tenants:domains:remove <host>` | Removes a customer's domain that isn't primary |
+| `tenants:domains:check [--host <host>]` | Checks the domains that are due, or this one now |
+
+### Certificates on demand
+
+A web server that gets certificates when a host is first asked for, as Caddy's `on_demand_tls`, asks the application first: `GET /tenancy/tls-ask?domain=<host>` answers `200` for an application's own host and a proven host of an active tenant, and `404` for every other name. Caddy then gets certificates only for hosts that answer:
+
+```caddy
+{
+	on_demand_tls {
+		ask http://127.0.0.1:8000/tenancy/tls-ask
+	}
+}
+```
+
+The application answers the question only when the web server itself asks: at a loopback address, from a loopback address, without forwarded headers. From anywhere else the path answers `404` as an unknown one does. The framework drops forwarded headers from a proxy it doesn't trust, so the application has to trust its web server on the same machine (`TRUSTED_PROXIES` with `127.0.0.1` and `::1`), as it does anyway to know its visitors' addresses. Past 20 questions a second (`.tls_asks_per_second(n)`) it answers `429`, which Caddy takes as no, so a client that tries many names at the web server can't flood the database. `ask` is a global option of Caddy: on one server, one application with tenants can get its certificates on demand.
 
 ## No switch at run time
 
@@ -163,7 +221,7 @@ Some of what tenants need, Laravel for Rust 0.3 doesn't offer yet. The package s
 - No command deletes a tenant yet. Until one exports its data first and waits before it drops anything, drop the database and the role by hand, then the tenant's row.
 - `tenants:work` works the queues named with `--queue` on the default queue connection. A job on another queue, or on another connection, doesn't run in a tenant's process.
 - A tenant's process needs the central connection as `DATABASE_URL`, not as typed options. Other connections the application names stay as configured, also in a tenant's process.
-- `Tenant::query()` itself runs on the connection that is the default where it is called; `Tenant::serving` and `Tenant::find_central` always read the central database.
+- `Tenant::query()` itself runs on the connection that is the default where it is called; `Tenant::serving`, `Tenant::find_central` and `TenantDomain::find_by_host` always read the central database.
 
 ## Developing
 

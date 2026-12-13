@@ -85,6 +85,8 @@ pub struct TenantDomain {
     pub verified_at: Option<Timestamp>,
     /// When its DNS was last checked.
     pub last_checked_at: Option<Timestamp>,
+    /// Since when a proven domain's record is gone; after a while the domain no longer answers.
+    pub missing_since: Option<Timestamp>,
     /// When it was added.
     pub created_at: Option<Timestamp>,
     /// When it last changed.
@@ -111,17 +113,33 @@ impl Tenant {
     ///
     /// When the central database can't be read.
     pub async fn serving(host: &str) -> laravel::Result<Option<Self>> {
+        Ok(Self::answering(host).await?.map(|(tenant, _)| tenant))
+    }
+
+    /// The tenant that answers at `host`, as [`serving`](Self::serving) finds it, with its primary verified host, if
+    /// it has one. One query.
+    pub(crate) async fn answering(host: &str) -> laravel::Result<Option<(Self, Option<String>)>> {
         let host = host.to_ascii_lowercase();
-        central(async move {
+        let tenant = central(async move {
             Self::query()
                 .has_where(
                     Self::domains,
                     TenantDomain::host.eq(host) & !TenantDomain::verified_at.is_null(),
                 )
+                .with_max(
+                    Self::domains.query(|domains| {
+                        domains.filter(TenantDomain::is_primary.eq(true) & !TenantDomain::verified_at.is_null())
+                    }),
+                    TenantDomain::host,
+                )
                 .first()
                 .await
         })
-        .await
+        .await?;
+        Ok(tenant.map(|tenant| {
+            let primary = tenant.domains.max(TenantDomain::host);
+            (tenant, primary)
+        }))
     }
 
     /// The host the tenant's links point to: its primary verified host, or another verified one.

@@ -3,6 +3,8 @@
 
 mod boot;
 mod common;
+mod dns;
+mod domains;
 mod identify;
 mod processes;
 mod provision;

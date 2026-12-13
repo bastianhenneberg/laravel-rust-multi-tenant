@@ -31,3 +31,17 @@ All notable changes to this crate are documented here. The format follows
   it halfway; `ProvisionTenant` waits up to 30 minutes. Two runs for one tenant never overlap.
 - `create` refuses while the central database, `postgres` or `template1` is open to every role, which a tenant's
   role could then open too.
+- A customer's own domain: `Tenant::add_domain`, `TenantDomain::verify`, `make_primary`, `remove`, `find_by_host` and
+  `proof_name`, and the commands `tenants:domains`, `tenants:domains:add`, `tenants:domains:primary` and
+  `tenants:domains:remove`. A domain answers once a TXT record at `_tenancy.<host>` shows its token; a name outside
+  ASCII is kept in Punycode. One primary host per tenant, which the table enforces.
+- `tenants:domains:check`: new domains every 10 minutes for 72 hours, proven ones daily; one whose record is gone for 7
+  days no longer answers, its tenant's subdomain becomes primary again if it was, and `DomainLapsed` is dispatched. A
+  name server that gives no answer changes nothing. `DomainChecks`, `TenancyServiceProvider::domain_checks` and
+  `nameservers`.
+- A tenant's other hosts answer `308` to its primary host, with the same path and query.
+- `GET /tenancy/tls-ask?domain=<host>` for a web server that gets certificates on demand: `200` for the application's
+  own hosts and the proven hosts of active tenants, asked only by the web server on the same machine, at most 20 times
+  a second (`TenancyServiceProvider::tls_asks_per_second`).
+- Dependency `hickory-resolver` 0.26 (MIT/Apache-2.0), without its default features: the framework has no DNS client,
+  and the standard library can't ask for TXT records.

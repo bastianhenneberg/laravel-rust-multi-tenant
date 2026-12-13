@@ -67,7 +67,7 @@ Das legt den Mandanten `acme` an, erreichbar unter `acme.<Host aus APP_URL>`, in
 5. der Einrichtungsbefehl der Anwendung, wenn sie einen nennt, im Prozess des Mandanten;
 6. der Status `active`.
 
-Scheitert ein Schritt, wird wieder gelöscht, was dieser Lauf angelegt hat, und die Meldung nennt den Schritt; was ein Lauf nicht angelegt hat, bleibt unberührt. Die Schritte laufen in einer eigenen Aufgabe: Ein Aufrufer, der nicht mehr wartet, etwa ein Job nach seiner Zeitgrenze, hält sie nicht auf halbem Weg an, und zwei Läufe für einen Mandanten überschneiden sich nie. Ein beendeter Prozess hält sie an: Sein Mandant bleibt auf `provisioning`, ein neues `tenants:create` für ihn sagt das, und `tenants:discard` löscht ihn. Ein Lauf hält für seine Sperre eine Verbindung des zentralen Pools und braucht eine zweite; der Pool braucht also mindestens zwei (`DB_MAX_CONNECTIONS`). Der Slug ist ein DNS-Label aus 1 bis 30 Zeichen, a bis z, 0 bis 9 und `-`, und der Name der Datenbank muss in die 63 Byte von PostgreSQL passen; `www`, `admin`, `api`, die üblichen Labels für Mail- und Nameserver und das erste Label jedes zentralen Hosts sind vergeben. Slug, Datenbank und Rolle ändern sich nie; das erzwingt die Tabelle.
+Scheitert ein Schritt, wird wieder gelöscht, was dieser Lauf angelegt hat, und die Meldung nennt den Schritt; was ein Lauf nicht angelegt hat, bleibt unberührt. Die Schritte laufen in einer eigenen Aufgabe: Ein Aufrufer, der nicht mehr wartet, etwa ein Job nach seiner Zeitgrenze, hält sie nicht auf halbem Weg an, und zwei Läufe für einen Mandanten überschneiden sich nie. Ein beendeter Prozess hält sie an: Sein Mandant bleibt auf `provisioning`, ein neues `tenants:create` für ihn sagt das, und `tenants:discard` löscht ihn. Ein Lauf hält für seine Sperre eine Verbindung des zentralen Pools und braucht eine zweite; der Pool braucht also mindestens zwei (`DB_MAX_CONNECTIONS`). Die Sperre ist eine Transaktion, die den ganzen Lauf offen bleibt, Migrationen und Setup-Befehl eingeschlossen: Die zentrale Verbindung geht direkt zu PostgreSQL, nicht über PgBouncer im Transaktionsmodus, und die Rolle der Anwendung hat kein `idle_in_transaction_session_timeout`, das ein Lauf überdauern könnte. Der Slug ist ein DNS-Label aus 1 bis 30 Zeichen, a bis z, 0 bis 9 und `-`, und der Name der Datenbank muss in die 63 Byte von PostgreSQL passen; `www`, `admin`, `api`, die üblichen Labels für Mail- und Nameserver und das erste Label jedes zentralen Hosts sind vergeben. Slug, Datenbank und Rolle ändern sich nie; das erzwingt die Tabelle.
 
 Rollen und Datenbanken anzulegen braucht Rechte, die die Anwendung nicht haben darf, während sie Anfragen beantwortet. Sie kommen mit einer eigenen Verbindung, auf dem Server der zentralen Verbindung, die nur die Konsole und das zentrale `queue:work` bekommen:
 
@@ -103,6 +103,64 @@ Der Einrichtungsbefehl gehört der Anwendung: Im Prozess des Mandanten kann er d
 | `tenants:list` | Id, Slug, Name, Status, primärer Host und Datenbank jedes Mandanten, auch eines, das auf `provisioning` steht |
 | `tenants:discard <slug>` | Löscht einen Mandanten, der auf `provisioning` stehen blieb: seine Datenbank, wenn sie seiner Rolle gehört, seine Rolle und seine Zeile |
 | `tenants:suspend <slug>` / `tenants:activate <slug>` | Seine Hosts antworten `503`, und kein Worker oder Planer läuft für ihn / er antwortet wieder |
+
+## 5. Eigene Domain eines Kunden
+
+```sh
+laravel tenants:domains:add acme shop.acme.example
+```
+
+Die Domain antwortet erst, wenn ihr DNS zeigt, dass sie dem Kunden gehört: Der Befehl gibt einen TXT-Eintrag aus, `_tenancy.shop.acme.example` mit einem Token aus 32 Zufallszeichen, der neben den CNAME- oder A-Eintrag auf die Anwendung kommt. Bis der Eintrag zu sehen ist, antwortet der Host mit `404`, und der Webserver bekommt kein Zertifikat für ihn. Ein Name außerhalb von ASCII wird in Punycode gespeichert; abgelehnt werden eine IP-Adresse, ein Name mit Port, ein Host der Anwendung selbst, ein Name unter den Subdomains der Mandanten und ein Host, den schon ein Mandant hat.
+
+`tenants:domains:check` sieht im DNS der fälligen Domains nach. Planen Sie ihn zentral alle paar Minuten, neben den eigenen Aufgaben der Anwendung:
+
+```rust,ignore
+schedule.command("tenants:domains:check").every_ten_minutes().without_overlapping();
+```
+
+| Domain | Geprüft |
+| --- | --- |
+| hinzugefügt, noch nicht nachgewiesen | alle 10 Minuten, 72 Stunden lang; danach nur mit `--host`, etwa wenn der Kunde spät dran war |
+| nachgewiesen | einmal am Tag erneut |
+| nachgewiesen, Eintrag fehlt | antwortet noch 7 Tage; danach nicht mehr, und war sie primär, ist es wieder die Subdomain des Mandanten |
+
+Eine ausgesetzte Domain wird an die Fehlerbehandlung der Anwendung gemeldet, und mit dem Ereignis `DomainLapsed` kann die Anwendung den Mandanten benachrichtigen. Zeigt sich ihr Eintrag wieder, antwortet die Domain wieder, wird aber nicht von selbst wieder primär. Ein Nameserver, der keine Antwort gibt (Zeitüberschreitung, `SERVFAIL`), ändert nichts; ein DNS-Ausfall nimmt also nie eine Domain weg. Die Prüfungen fragen die Nameserver des Systems, höchstens 8 zugleich, und merken sich nichts von einem Lauf zum nächsten. Den Rhythmus legt der Provider fest:
+
+```rust,ignore
+TenancyServiceProvider::new()
+    .domain_checks(
+        DomainChecks::new()
+            .new_every(Duration::from_mins(10))       // eine neue Domain, bis ihr Eintrag zu sehen ist
+            .new_for(Duration::from_hours(72))        // wie lange eine neue Domain geprüft wird
+            .recheck_every(Duration::from_hours(24))  // eine nachgewiesene
+            .lapse_after(Duration::from_hours(7 * 24)),
+    )
+    .nameservers(["10.0.0.53:53".parse()?])           // statt der des Systems, etwa bei Split-DNS
+```
+
+Ein Mandant antwortet an einem primären Host: Eine Anfrage an jeden anderen Host des Mandanten, seine Subdomain eingeschlossen, antwortet mit `308` auf denselben Pfad samt Query dort, bevor die Sitzung oder sonst etwas sie liest; Methode und Körper bleiben. Das Ziel kommt aus der Datenbank, nie aus dem Host der Anfrage.
+
+| Befehl | Macht |
+| --- | --- |
+| `tenants:domains <slug>` | Die Hosts des Mandanten: welcher primär ist, ob jeder antwortet, und der TXT-Eintrag, den jede Kundendomain braucht |
+| `tenants:domains:add <slug> <host>` | Fügt eine Kundendomain hinzu und gibt ihren TXT-Eintrag aus |
+| `tenants:domains:primary <host>` | Macht eine nachgewiesene Domain zum primären Host |
+| `tenants:domains:remove <host>` | Entfernt eine Kundendomain, die nicht primär ist |
+| `tenants:domains:check [--host <host>]` | Prüft die fälligen Domains, oder jetzt diese eine |
+
+### Zertifikate auf Abruf
+
+Ein Webserver, der Zertifikate holt, wenn ein Host zum ersten Mal aufgerufen wird, wie Caddy mit `on_demand_tls`, fragt vorher die Anwendung: `GET /tenancy/tls-ask?domain=<host>` antwortet `200` für einen Host der Anwendung selbst und einen nachgewiesenen Host eines aktiven Mandanten, und `404` für jeden anderen Namen. Caddy holt dann nur Zertifikate für Hosts, die antworten:
+
+```caddy
+{
+	on_demand_tls {
+		ask http://127.0.0.1:8000/tenancy/tls-ask
+	}
+}
+```
+
+Die Anwendung beantwortet die Frage nur, wenn der Webserver selbst fragt: an eine Loopback-Adresse, von einer Loopback-Adresse, ohne Forwarded-Header. Von überall sonst antwortet der Pfad `404` wie ein unbekannter. Das Framework verwirft die Forwarded-Header eines Proxys, dem es nicht vertraut; die Anwendung muss ihrem Webserver auf derselben Maschine also vertrauen (`TRUSTED_PROXIES` mit `127.0.0.1` und `::1`), wie sie es ohnehin tut, um die Adressen ihrer Besucher zu kennen. Über 20 Fragen je Sekunde (`.tls_asks_per_second(n)`) antwortet sie `429`, was Caddy als Nein nimmt; wer am Webserver viele Namen durchprobiert, überlastet also nicht die Datenbank. `ask` ist eine globale Option von Caddy: Auf einem Server kann eine Anwendung mit Mandanten ihre Zertifikate auf Abruf holen.
 
 ## Kein Schalter zur Laufzeit
 
@@ -163,7 +221,7 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 - Noch löscht kein Befehl einen Mandanten. Bis einer erst seine Daten exportiert und wartet, bevor er etwas löscht: Datenbank und Rolle von Hand löschen, dann die Zeile des Mandanten.
 - `tenants:work` bedient die mit `--queue` genannten Queues der Standard-Queue-Verbindung. Ein Job auf einer anderen Queue oder Verbindung läuft in keinem Prozess eines Mandanten.
 - Der Prozess eines Mandanten braucht die zentrale Verbindung als `DATABASE_URL`, nicht als getypte Optionen. Andere Verbindungen, die die Anwendung benennt, bleiben wie konfiguriert, auch im Prozess eines Mandanten.
-- `Tenant::query()` selbst läuft auf der Verbindung, die dort Standard ist, wo es aufgerufen wird; `Tenant::serving` und `Tenant::find_central` lesen immer die zentrale Datenbank.
+- `Tenant::query()` selbst läuft auf der Verbindung, die dort Standard ist, wo es aufgerufen wird; `Tenant::serving`, `Tenant::find_central` und `TenantDomain::find_by_host` lesen immer die zentrale Datenbank.
 
 ## Entwickeln
 

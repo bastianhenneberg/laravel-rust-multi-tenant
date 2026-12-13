@@ -1,10 +1,13 @@
-//! Looking after tenants from the console: list them, suspend them, let them answer again.
+//! Looking after tenants from the console: list them, suspend them, let them answer again, and their own domains.
 
 use laravel::console::{Console, command};
 use laravel::db;
+use laravel::time::Timestamp;
 
+use crate::domains::{self, Verification};
 use crate::scope::central;
-use crate::{Tenant, TenantStatus};
+use crate::settings::Settings;
+use crate::{DomainKind, Tenant, TenantDomain, TenantStatus};
 
 /// Lists the tenants: id, slug, name, status, primary host and database; one being made shows as `provisioning`.
 #[command("tenants:list")]
@@ -68,4 +71,161 @@ async fn set_status(console: &mut Console, slug: &str, status: TenantStatus) -> 
     }
     console.success(format!("Tenant `{slug}` is {name}."));
     Ok(0)
+}
+
+/// Lists a tenant's hosts: whether each answers, which is primary, and the TXT record a customer's domain needs.
+#[command("tenants:domains")]
+async fn list_domains(
+    /// The tenant's slug.
+    slug: String,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let Some(tenant) = by_slug(&slug).await? else {
+        console.error(format!("No tenant has the slug `{slug}`."));
+        return Ok(1);
+    };
+    let settings = laravel::resolve::<Settings>().await?;
+    let id = tenant.id;
+    let domains = central(async move {
+        TenantDomain::query()
+            .filter(TenantDomain::tenant_id.eq(id))
+            .order_by(TenantDomain::is_primary.desc())
+            .order_by(TenantDomain::id.asc())
+            .get()
+            .await
+    })
+    .await?;
+    let expired_before = Timestamp::now().saturating_sub(settings.domain_checks.new_for)?;
+    let rows = domains.into_iter().map(|domain| {
+        let state = match (domain.verified_at, domain.missing_since) {
+            (Some(_), None) => "answers".to_owned(),
+            (Some(_), Some(since)) => format!("answers, record missing since {since}"),
+            (None, _) if domain.created_at.is_some_and(|created| created < expired_before) => {
+                "expired: check with --host".to_owned()
+            }
+            (None, _) => "waiting for its record".to_owned(),
+        };
+        let record = match (&domain.kind, &domain.verification_token) {
+            (DomainKind::Custom, Some(token)) => format!("{} TXT {token}", domain.proof_name()),
+            _ => String::new(),
+        };
+        [
+            domain.host,
+            if domain.is_primary { "yes" } else { "" }.to_owned(),
+            state,
+            record,
+        ]
+    });
+    console.table(["Host", "Primary", "State", "Record"], rows.collect::<Vec<_>>());
+    Ok(0)
+}
+
+/// Adds a domain of the customer's own to a tenant; it answers once its DNS shows the TXT record this prints.
+#[command("tenants:domains:add")]
+async fn add_domain(
+    /// The tenant's slug.
+    slug: String,
+    /// The customer's domain, such as `shop.example.com`.
+    host: String,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let Some(tenant) = by_slug(&slug).await? else {
+        console.error(format!("No tenant has the slug `{slug}`."));
+        return Ok(1);
+    };
+    match tenant.add_domain(&host).await {
+        Ok(domain) => {
+            console.success(format!("`{}` was added to tenant `{slug}`.", domain.host));
+            console.line(format!(
+                "Its DNS needs the TXT record `{}` with the value `{}`, and a CNAME or A record that points at this \
+                 application. `tenants:domains:check` then finds it within minutes.",
+                domain.proof_name(),
+                domain.verification_token.unwrap_or_default()
+            ));
+            Ok(0)
+        }
+        Err(error) => {
+            console.error(error.to_string());
+            Ok(1)
+        }
+    }
+}
+
+/// Makes a proven domain its tenant's primary host, the one every other host of the tenant leads to.
+#[command("tenants:domains:primary")]
+async fn primary_domain(
+    /// The domain.
+    host: String,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let made = match TenantDomain::find_by_host(&host).await? {
+        Some(domain) => domain.make_primary().await,
+        None => Err(laravel::abort_with(404, format!("`{host}` is no tenant's domain"))),
+    };
+    Ok(finish(console, made, format!("`{host}` is its tenant's primary host.")))
+}
+
+/// Removes a domain of the customer's own; the tenant's subdomain and its primary host stay.
+#[command("tenants:domains:remove")]
+async fn remove_domain(
+    /// The domain.
+    host: String,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let removed = match TenantDomain::find_by_host(&host).await? {
+        Some(domain) => domain.remove().await,
+        None => Err(laravel::abort_with(404, format!("`{host}` is no tenant's domain"))),
+    };
+    Ok(finish(console, removed, format!("`{host}` was removed.")))
+}
+
+/// Looks at the DNS of the customers' domains that are due: new ones until they show their record, proven ones again
+/// each day. One whose record stays gone stops answering after a while. Schedule it every few minutes.
+#[command("tenants:domains:check")]
+async fn check_domains(
+    /// Checks only this domain, now, also one whose time to show its record ran out.
+    #[arg(long)]
+    host: Option<String>,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let settings = laravel::resolve::<Settings>().await?;
+    let checked = match host {
+        Some(host) => match TenantDomain::find_by_host(&host).await? {
+            Some(domain) if domain.kind == DomainKind::Custom => domains::check_all(vec![domain], &settings).await?,
+            _ => {
+                console.error(format!("`{host}` is no customer's domain."));
+                return Ok(1);
+            }
+        },
+        None => domains::check_due(&settings).await?,
+    };
+    for (domain, found) in checked {
+        match found {
+            Verification::Verified => console.success(format!("`{}` shows its record.", domain.host)),
+            Verification::Missing => console.warn(format!("`{}` doesn't show its record.", domain.host)),
+            Verification::Lapsed => console.error(format!("`{}` no longer answers.", domain.host)),
+            Verification::Unknown(reason) => console.warn(format!("`{}` unchanged: {reason}", domain.host)),
+        }
+    }
+    Ok(0)
+}
+
+/// The tenant with this slug, from the central database.
+async fn by_slug(slug: &str) -> laravel::Result<Option<Tenant>> {
+    let slug = slug.to_owned();
+    central(async move { Tenant::query().filter(Tenant::slug.eq(slug)).first().await }).await
+}
+
+/// Prints what happened, and the command's exit code: `0` after `done`, `1` after the error.
+fn finish(console: &mut Console, result: laravel::Result<()>, done: String) -> u8 {
+    match result {
+        Ok(()) => {
+            console.success(done);
+            0
+        }
+        Err(error) => {
+            console.error(error.to_string());
+            1
+        }
+    }
 }
