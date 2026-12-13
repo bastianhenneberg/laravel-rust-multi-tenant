@@ -26,3 +26,8 @@ All notable changes to this crate are documented here. The format follows
   `TenancyServiceProvider::subdomains_of` and `reserved`; `TenantStatus::Provisioning`. A tenant's slug, database and
   role never change.
 - `tenants:list`, `tenants:suspend` and `tenants:activate`.
+- `tenants:discard` and `discard`: a tenant a killed run left half made is removed, its database only if its role
+  owns it. Making a tenant runs to its end, or back, in a task of its own, so a caller that stops waiting doesn't stop
+  it halfway; `ProvisionTenant` waits up to 30 minutes. Two runs for one tenant never overlap.
+- `create` refuses while the central database, `postgres` or `template1` is open to every role, which a tenant's
+  role could then open too.

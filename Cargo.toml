@@ -1,11 +1,11 @@
 [package]
-name = "laravel-rust-tenancy"
+name = "laravel-rust-tenants"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Tenants for Laravel for Rust applications: one PostgreSQL database per tenant, found by the host a request is made to."
 license = "MIT"
-repository = "https://github.com/bastianhenneberg/laravel-rust-tenancy"
+repository = "https://github.com/bastianhenneberg/laravel-rust-tenants"
 readme = "README.md"
 keywords = ["laravel", "tenancy", "multi-tenant", "saas", "postgres"]
 categories = ["web-programming"]

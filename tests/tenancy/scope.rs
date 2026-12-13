@@ -3,7 +3,7 @@
 use laravel::db;
 use laravel::testing::prelude::*;
 
-use laravel_rust_tenancy::{connection_name, current, run};
+use laravel_rust_tenants::{connection_name, current, run};
 
 use crate::common::{self, TestTenant};
 

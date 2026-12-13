@@ -2115,7 +2115,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "laravel-rust-tenancy"
+name = "laravel-rust-tenants"
 version = "0.1.0"
 dependencies = [
  "laravel-rust",

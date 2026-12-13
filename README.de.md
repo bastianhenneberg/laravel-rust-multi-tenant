@@ -2,18 +2,18 @@
 
 Mandanten für Anwendungen mit [Laravel for Rust](https://laravel.com/rust/docs): Jeder Mandant hat eine eigene PostgreSQL-Datenbank, und eine Anfrage läuft als der Mandant, dessen Host sie aufruft, unter einer Subdomain oder unter der eigenen Domain des Kunden.
 
-Dies ist ein Community-Paket. Es wird nicht von Laravel gebaut, gepflegt oder empfohlen. English: [README.md](https://github.com/bastianhenneberg/laravel-rust-tenancy/blob/main/README.md).
+Dies ist ein Community-Paket. Es wird nicht von Laravel gebaut, gepflegt oder empfohlen. English: [README.md](https://github.com/bastianhenneberg/laravel-rust-tenants/blob/main/README.md).
 
-**Unveröffentlicht.** Das Paket entsteht gerade; seine API ändert sich vor der ersten Veröffentlichung. Sicherheitslücken bitte vertraulich melden, wie in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-tenancy/blob/main/SECURITY.md) beschrieben.
+**Unveröffentlicht.** Das Paket entsteht gerade; seine API ändert sich vor der ersten Veröffentlichung. Sicherheitslücken bitte vertraulich melden, wie in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-tenants/blob/main/SECURITY.md) beschrieben.
 
 ```rust,ignore
-use laravel_rust_tenancy::TenancyServiceProvider;
+use laravel_rust_tenants::TenancyServiceProvider;
 
 providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"]));
 ```
 
 - **Eine Datenbank je Mandant, nirgends `tenant_id`.** Modelle, Migrationen und alle Pakete bleiben, wie sie für einen Kunden sind. Eine Anfrage an den Host eines Mandanten läuft in `db::using_connection`: Jede Abfrage, die Sitzung, der Cache und die Queue gehen in seine Datenbank.
-- **Eine Rolle je Mandant.** Die Verbindung eines Mandanten meldet sich mit einer Rolle an, die nur seine Datenbank öffnen darf: Eine Abfrage, die am Scope vorbeiginge, könnte trotzdem keinen anderen Mandanten lesen.
+- **Eine Rolle je Mandant.** Die Verbindung eines Mandanten meldet sich mit einer Rolle an, die seine eigene Datenbank öffnen darf und die keines anderen Mandanten: Eine Abfrage, die am Scope vorbeiginge, könnte trotzdem keinen anderen Mandanten lesen. Auch die zentrale Datenbank bleibt ihr verschlossen, sobald der Server wie in 4. eingerichtet ist.
 - **Am Host erkannt, vor allem anderen geprüft.** Die eigenen Hosts der Anwendung laufen als niemand, ein verifizierter Host eines Mandanten als dieser Mandant, jeder andere Host antwortet `404`, bevor irgendetwas eine URL daraus baut. Ein gesperrter Mandant antwortet `503`.
 - **Verweigert, was geteilt wäre.** Sitzung, Cache, Queue, Feature- oder Workflow-Speicher im Speicher, in Dateien, im Cookie, auf Redis oder fest an eine eigene Verbindung gebunden wären allen Mandanten gemeinsam, ebenso fehlgeschlagene Jobs und Batches auf eigener Verbindung, ein Sitzungs-Cookie für eine Eltern-Domain und Broadcasting, dessen Kanalnamen sich in jedem Mandanten wiederholen. Mit keinem davon startet die Anwendung, und auch nicht mit einer zentralen URL, deren Query einen Benutzer, ein Passwort, eine Datenbank oder Optionen nennt: Sie würde die Rolle des Mandanten überschreiben.
 - **Eine Abfrage je Anfrage.** Den Mandanten zu finden ist eine Abfrage in der zentralen Datenbank; der Pool eines Mandanten öffnet sich mit seiner ersten Abfrage und schließt seine Verbindungen nach einer Minute ohne.
@@ -27,7 +27,7 @@ providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"])
 ## 1. Installieren
 
 ```shell
-cargo add laravel-rust-tenancy
+cargo add laravel-rust-tenants
 ```
 
 ## 2. Provider registrieren
@@ -67,7 +67,7 @@ Das legt den Mandanten `acme` an, erreichbar unter `acme.<Host aus APP_URL>`, in
 5. der Einrichtungsbefehl der Anwendung, wenn sie einen nennt, im Prozess des Mandanten;
 6. der Status `active`.
 
-Scheitert ein Schritt, wird wieder gelöscht, was dieser Lauf angelegt hat, und die Meldung nennt den Schritt; was ein Lauf nicht angelegt hat, bleibt unberührt. Der Slug ist ein DNS-Label aus 1 bis 30 Zeichen, a bis z, 0 bis 9 und `-`, und der Name der Datenbank muss in die 63 Byte von PostgreSQL passen; `www`, `admin`, `api`, die üblichen Labels für Mail- und Nameserver und das erste Label jedes zentralen Hosts sind vergeben. Slug, Datenbank und Rolle ändern sich nie; das erzwingt die Tabelle.
+Scheitert ein Schritt, wird wieder gelöscht, was dieser Lauf angelegt hat, und die Meldung nennt den Schritt; was ein Lauf nicht angelegt hat, bleibt unberührt. Die Schritte laufen in einer eigenen Aufgabe: Ein Aufrufer, der nicht mehr wartet, etwa ein Job nach seiner Zeitgrenze, hält sie nicht auf halbem Weg an, und zwei Läufe für einen Mandanten überschneiden sich nie. Ein beendeter Prozess hält sie an: Sein Mandant bleibt auf `provisioning`, ein neues `tenants:create` für ihn sagt das, und `tenants:discard` löscht ihn. Der Slug ist ein DNS-Label aus 1 bis 30 Zeichen, a bis z, 0 bis 9 und `-`, und der Name der Datenbank muss in die 63 Byte von PostgreSQL passen; `www`, `admin`, `api`, die üblichen Labels für Mail- und Nameserver und das erste Label jedes zentralen Hosts sind vergeben. Slug, Datenbank und Rolle ändern sich nie; das erzwingt die Tabelle.
 
 Rollen und Datenbanken anzulegen braucht Rechte, die die Anwendung nicht haben darf, während sie Anfragen beantwortet. Sie kommen mit einer eigenen Verbindung, auf dem Server der zentralen Verbindung, die nur die Konsole und das zentrale `queue:work` bekommen:
 
@@ -79,7 +79,14 @@ CREATE ROLE tenancy_provisioner LOGIN CREATEDB CREATEROLE PASSWORD '...';
 TENANCY_PROVISION_DATABASE_URL=postgres://tenancy_provisioner:...@db.example.com/postgres
 ```
 
-Kein Superuser: Die Rolle legt die Rolle jedes Mandanten an, handelt nur als sie, solange sie deren Datenbank anlegt, und gibt sie danach wieder ab, kann die Datenbank eines Mandanten also hinterher nicht öffnen. Der Prozess eines Mandanten bekommt die Variable nie.
+Kein Superuser, aber verwahre ihre URL so geheim wie die eines Superusers: Ab PostgreSQL 16 behält eine Rolle mit `CREATEROLE` die `ADMIN OPTION` auf jede Rolle, die sie angelegt hat, und nur ein Superuser kann sie ihr nehmen. Die Provisionierungsrolle braucht sie, um wegzuräumen, was ein gescheiterter Lauf angelegt hat, und damit kann sie die Rolle jedes Mandanten wieder übernehmen oder ihr ein neues Passwort geben, also jede Mandanten-Datenbank öffnen. Sie gibt die Rolle eines Mandanten nach dem Anlegen seiner Datenbank wieder ab; das verhindert nur, dass sie eine aus Versehen öffnet. Der Prozess eines Mandanten bekommt die Variable nie.
+
+Eine Rolle kann jede Datenbank öffnen, deren `CONNECT` noch bei `PUBLIC` liegt, wie PostgreSQL es auf einem neuen Server lässt. `create` legt keinen Mandanten an, solange die zentrale Datenbank, `postgres` oder `template1` so offen ist: Schließe sie vorher, und jede andere Datenbank auf dem Server, die Mandanten nicht öffnen sollen, nachdem die Rollen, die sie nutzen, `CONNECT` bekommen haben:
+
+```sql
+GRANT CONNECT ON DATABASE app TO app, tenancy_provisioner;
+REVOKE CONNECT, TEMPORARY ON DATABASE app, postgres, template1 FROM PUBLIC;
+```
 
 ```rust,ignore
 TenancyServiceProvider::new()
@@ -88,12 +95,13 @@ TenancyServiceProvider::new()
     .setup_command("tenant:setup")      // läuft im Prozess des neuen Mandanten, mit --admin <E-Mail>
 ```
 
-Der Einrichtungsbefehl gehört der Anwendung: Im Prozess des Mandanten kann er das Konto des ersten Administrators ohne Passwort anlegen und ihm den Link zum ersten Passwort schicken, der dann auf den eigenen Host des Mandanten zeigt. Ohne Einrichtungsbefehl wird `--admin` abgelehnt. Eine Seite, die nicht warten soll, schickt `ProvisionTenant::new(NewTenant::new("acme", "Acme GmbH").admin(email))` an die zentrale Queue oder ruft `create` direkt auf.
+Der Einrichtungsbefehl gehört der Anwendung: Im Prozess des Mandanten kann er das Konto des ersten Administrators ohne Passwort anlegen und ihm den Link zum ersten Passwort schicken, der dann auf den eigenen Host des Mandanten zeigt. Ohne Einrichtungsbefehl wird `--admin` abgelehnt. Eine Seite, die nicht warten soll, schickt `ProvisionTenant::new(NewTenant::new("acme", "Acme GmbH").admin(email))` an die zentrale Queue, die bis zu 30 Minuten darauf wartet, oder ruft `create` direkt auf.
 
 | Befehl | Tut |
 | --- | --- |
 | `tenants:create <slug> --name <Name> [--admin <E-Mail>]` | Legt einen Mandanten an, wie oben; gibt seinen Host aus, nie sein Passwort |
-| `tenants:list` | Id, Slug, Name, Status, primärer Host und Datenbank jedes Mandanten, auch eines, den ein gescheitertes Aufräumen auf `provisioning` ließ |
+| `tenants:list` | Id, Slug, Name, Status, primärer Host und Datenbank jedes Mandanten, auch eines, das auf `provisioning` steht |
+| `tenants:discard <slug>` | Löscht einen Mandanten, der auf `provisioning` stehen blieb: seine Datenbank, wenn sie seiner Rolle gehört, seine Rolle und seine Zeile |
 | `tenants:suspend <slug>` / `tenants:activate <slug>` | Seine Hosts antworten `503`, und kein Worker oder Planer läuft für ihn / er antwortet wieder |
 
 ## Kein Schalter zur Laufzeit
@@ -103,7 +111,7 @@ Andere Pakete dieser Reihe lassen sich im laufenden Betrieb an- und ausschalten.
 ## Als Mandant ausführen
 
 ```rust,ignore
-use laravel_rust_tenancy::{current, run};
+use laravel_rust_tenants::{current, run};
 
 let users = run(&tenant, async { User::query().count().await }).await??;
 

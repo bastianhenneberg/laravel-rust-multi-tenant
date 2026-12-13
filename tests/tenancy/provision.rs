@@ -6,7 +6,7 @@ use laravel::db::{self, AssertSqlSafe, Connection};
 use laravel::process::Process;
 use laravel::testing::prelude::*;
 
-use laravel_rust_tenancy::{NewTenant, ProvisionTenant, Tenant, TenantDomain, TenantStatus, run};
+use laravel_rust_tenants::{NewTenant, ProvisionTenant, Tenant, TenantDomain, TenantStatus, run};
 
 use crate::common::{self, PROVISIONER_PASSWORD};
 use crate::processes::Central;
@@ -18,7 +18,7 @@ async fn setup(
     #[arg(long)]
     admin: Option<String>,
 ) -> laravel::Result<u8> {
-    let slug = laravel_rust_tenancy::current().map_or_default(|tenant| tenant.slug);
+    let slug = laravel_rust_tenants::current().map_or_default(|tenant| tenant.slug);
     let url = std::env::var("DATABASE_URL").unwrap_or_default();
     let password = url::Url::parse(&url)
         .ok()
@@ -53,12 +53,22 @@ impl Provisioning {
     async fn make(app: &Application) -> Self {
         let central = Central::make(app).await;
         let role = common::provisioner(&central.0);
+        let admin = common::server("postgres");
         common::sql(
-            &common::server("postgres"),
+            &admin,
             format!("CREATE ROLE {role} LOGIN CREATEDB CREATEROLE PASSWORD '{PROVISIONER_PASSWORD}'"),
         )
         .await;
-        let own = connect(&common::provisioning_url(&role));
+        common::sql(
+            &admin,
+            format!(
+                "GRANT CONNECT ON DATABASE {0} TO {role}; REVOKE CONNECT, TEMPORARY ON DATABASE {0} FROM PUBLIC",
+                central.0
+            ),
+        )
+        .await;
+        close_the_servers_databases(&admin).await;
+        let own = connect(&common::provisioning_url(&role, &central.0));
         let superuser = own
             .query("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
             .scalar::<bool>()
@@ -76,7 +86,7 @@ impl Provisioning {
 
     async fn drop(self) {
         for tenant in Tenant::query().get().await.unwrap_or_default() {
-            laravel_rust_tenancy::forget(tenant.id);
+            laravel_rust_tenants::forget(tenant.id);
         }
         let admin = common::server("postgres");
         let pattern = format!("{}\\_%", self.central.0);
@@ -92,8 +102,9 @@ impl Provisioning {
             common::sql(&admin, format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)")).await;
             common::sql(&admin, format!("DROP ROLE IF EXISTS {name}")).await;
         }
-        common::sql(&admin, format!("DROP ROLE {}", self.role)).await;
+        // Its privilege on the central database goes with that database.
         self.central.drop().await;
+        common::sql(&admin, format!("DROP ROLE {}", self.role)).await;
     }
 
     async fn databases(&self) -> i64 {
@@ -115,6 +126,23 @@ impl Provisioning {
             .unwrap()
             .unwrap_or_default()
     }
+}
+
+/// Closes `postgres` and `template1` to every role, as a server set up for tenants has them, once and one program at a
+/// time: two changes to one database's privileges at once fail. The tests' server is a throwaway one.
+async fn close_the_servers_databases(admin: &Connection) {
+    static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if CLOSED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    common::sql(
+        admin,
+        "SELECT pg_advisory_lock(7310); \
+         REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC; \
+         SELECT pg_advisory_unlock(7310)"
+            .to_owned(),
+    )
+    .await;
 }
 
 fn connect(url: &str) -> Connection {
@@ -243,10 +271,10 @@ async fn a_new_tenant_gets_a_database_and_role_of_its_own_migrated_and_set_up(ap
 #[laravel::test(app = common::with_provisioning)]
 async fn a_tenants_role_opens_its_own_database_and_no_other(app: Application) {
     let provisioning = Provisioning::make(&app).await;
-    laravel_rust_tenancy::create(NewTenant::new("acme", "Acme"))
+    laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
         .await
         .unwrap();
-    laravel_rust_tenancy::create(NewTenant::new("globex", "Globex"))
+    laravel_rust_tenants::create(NewTenant::new("globex", "Globex"))
         .await
         .unwrap();
     let acme = tenant("acme").await;
@@ -259,6 +287,9 @@ async fn a_tenants_role_opens_its_own_database_and_no_other(app: Application) {
         !opens(&acme.database, &provisioning.role, PROVISIONER_PASSWORD).await,
         "the provisioning role gave the tenant's up"
     );
+    for closed in [provisioning.central.0.as_str(), "postgres", "template1"] {
+        assert!(!opens(closed, &acme.db_username, &acme.db_password).await, "{closed}");
+    }
     provisioning.drop().await;
 }
 
@@ -303,8 +334,8 @@ async fn a_slug_that_is_taken_leaves_its_tenant_as_it_is(app: Application) {
 async fn two_tenants_with_one_slug_at_once_make_one(app: Application) {
     let provisioning = Provisioning::make(&app).await;
 
-    let first = laravel::task::spawn(laravel_rust_tenancy::create(NewTenant::new("acme", "First")));
-    let second = laravel::task::spawn(laravel_rust_tenancy::create(NewTenant::new("acme", "Second")));
+    let first = laravel::task::spawn(laravel_rust_tenants::create(NewTenant::new("acme", "First")));
+    let second = laravel::task::spawn(laravel_rust_tenants::create(NewTenant::new("acme", "Second")));
     let (first, second) = (first.await.unwrap(), second.await.unwrap());
 
     assert!(first.is_ok() != second.is_ok(), "one of them is made");
@@ -380,7 +411,7 @@ async fn a_role_of_the_name_that_exists_already_is_left_as_it_is(app: Applicatio
 async fn a_first_administrator_needs_a_setup_command(app: Application) {
     let central = Central::make(&app).await;
 
-    let made = laravel_rust_tenancy::create(NewTenant::new("acme", "Acme").admin("chef@acme.test")).await;
+    let made = laravel_rust_tenants::create(NewTenant::new("acme", "Acme").admin("chef@acme.test")).await;
 
     assert!(made.unwrap_err().to_string().contains("setup command"));
     assert_eq!(tenants().await, 0);
@@ -416,7 +447,7 @@ async fn a_provisioning_connection_to_another_server_makes_nothing(app: Applicat
 #[laravel::test(app = common::with_provisioning)]
 async fn a_tenants_slug_database_and_role_never_change(app: Application) {
     let provisioning = Provisioning::make(&app).await;
-    laravel_rust_tenancy::create(NewTenant::new("acme", "Acme"))
+    laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
         .await
         .unwrap();
 
@@ -466,7 +497,7 @@ async fn provisioning_from_the_environment(app: Application) {
     std::env::var("TENANCY_PROVISION_DATABASE_URL").unwrap();
     let provisioning = Provisioning::make(&app).await;
 
-    laravel_rust_tenancy::create(NewTenant::new("acme", "Acme"))
+    laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
         .await
         .unwrap();
 
@@ -545,4 +576,232 @@ async fn a_tenant_still_being_made_is_neither_suspended_nor_activated(app: Appli
 
     assert_eq!(tenant("acme").await.status, TenantStatus::Provisioning);
     acme.drop().await;
+}
+
+fn marker(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("tenancy-test-{}-{name}", std::process::id()))
+}
+
+/// Waits up to `seconds` for `check`.
+async fn until(seconds: u64, check: impl AsyncFn() -> bool) -> bool {
+    for _ in 0..seconds * 10 {
+        if check().await {
+            return true;
+        }
+        laravel::task::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn status(slug: &str) -> Option<TenantStatus> {
+    Tenant::query()
+        .filter(Tenant::slug.eq(slug.to_owned()))
+        .first()
+        .await
+        .unwrap()
+        .map(|tenant| tenant.status)
+}
+
+#[laravel::test(app = common::with_provisioning)]
+async fn a_database_open_to_every_role_is_refused_first(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    common::sql(
+        &common::server("postgres"),
+        format!("GRANT CONNECT ON DATABASE {} TO PUBLIC", provisioning.central.0),
+    )
+    .await;
+
+    app.command("tenants:create acme --name Acme")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(&format!(
+            "the databases {} are open to every role",
+            provisioning.central.0
+        ))
+        .assert_error_output_contains("REVOKE CONNECT, TEMPORARY ON DATABASE");
+
+    assert_nothing_made(&provisioning).await;
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_provisioning)]
+async fn a_long_name_or_an_odd_administrator_is_refused_before_anything_is_made(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+
+    let long = laravel_rust_tenants::create(NewTenant::new("acme", "n".repeat(256))).await;
+    let odd = laravel_rust_tenants::create(NewTenant::new("acme", "Acme").admin("--no-interaction")).await;
+    let not_one = laravel_rust_tenants::create(NewTenant::new("acme", "Acme").admin("not an address")).await;
+
+    for refused in [long, odd, not_one] {
+        assert_eq!(refused.unwrap_err().status().as_u16(), 422);
+    }
+    assert_nothing_made(&provisioning).await;
+    provisioning.drop().await;
+}
+
+fn slow_setup() -> Application {
+    common::with_provisioning_through(r#"[ "$1" = tenant:setup ] && sleep 3"#)
+}
+
+#[laravel::test(app = slow_setup)]
+async fn a_caller_that_stops_waiting_doesnt_stop_the_making(app: Application) {
+    use laravel::time::ToSpan;
+    let provisioning = Provisioning::make(&app).await;
+
+    let cut = laravel::task::timeout(
+        1.seconds(),
+        laravel_rust_tenants::create(NewTenant::new("acme", "Acme")),
+    )
+    .await;
+    let discard_meanwhile = app.command("tenants:discard acme").await;
+    let made = until(30, async || status("acme").await == Some(TenantStatus::Active)).await;
+
+    assert!(cut.is_err(), "the caller stopped waiting");
+    discard_meanwhile
+        .assert_exit_code(1)
+        .assert_error_output_contains("is being made right now");
+    assert!(made, "the making went on to the end");
+    app.command("tenants:discard acme")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("isn't half made: it is active");
+    provisioning.drop().await;
+}
+
+fn setup_that_fails_while_held() -> Application {
+    let held = marker("held").display().to_string();
+    common::with_provisioning_through(&format!(
+        r#"[ "$1" = tenant:setup ] && {{ : > '{held}'; sleep 3; exit 1; }}"#
+    ))
+}
+
+#[laravel::test(app = setup_that_fails_while_held)]
+async fn a_way_back_that_fails_keeps_the_row_until_it_is_discarded(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    let held = marker("held");
+    let making = laravel::task::spawn(laravel_rust_tenants::create(NewTenant::new("acme", "Acme")));
+    assert!(until(60, async || held.exists()).await, "the setup started");
+    // A superuser's connection, which the provisioning role can't end, keeps the database from being dropped.
+    let holding = common::server(&provisioning.name("acme"));
+    holding.query("SELECT 1").scalar::<i32>().await.unwrap();
+
+    let failed = making.await.unwrap().unwrap_err().to_string();
+
+    assert!(failed.contains("the setup command `tenant:setup` failed"), "{failed}");
+    assert!(failed.contains("could not be removed"), "{failed}");
+    assert!(failed.contains("`tenants:discard acme`"), "{failed}");
+    assert_eq!(status("acme").await, Some(TenantStatus::Provisioning));
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
+    holding.disconnect();
+    std::fs::remove_file(held).unwrap();
+    app.command("tenants:discard acme")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Tenant `acme` was discarded.");
+    assert_nothing_made(&provisioning).await;
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_provisioning)]
+async fn a_database_of_the_tenants_name_that_isnt_its_stays_when_it_is_discarded(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    let name = provisioning.name("acme");
+    laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
+        .await
+        .unwrap();
+    // As a run killed before it made its database, and someone else's database of that name.
+    let admin = common::server("postgres");
+    laravel_rust_tenants::forget(tenant("acme").await.id);
+    common::sql(&admin, format!("DROP DATABASE {name} WITH (FORCE)")).await;
+    common::sql(&admin, format!("CREATE DATABASE {name}")).await;
+    db::query!("UPDATE tenants SET status = 'provisioning' WHERE slug = 'acme'")
+        .update()
+        .await
+        .unwrap();
+
+    app.command("tenants:discard acme").await.assert_successful();
+
+    assert_eq!(tenants().await, 0);
+    assert_eq!(
+        (provisioning.databases().await, provisioning.roles().await),
+        (1, 0),
+        "the other database stays"
+    );
+    common::sql(&admin, format!("DROP DATABASE {name}")).await;
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_provisioning)]
+async fn only_a_half_made_tenant_is_discarded(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
+        .await
+        .unwrap();
+
+    app.command("tenants:discard acme")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("isn't half made");
+    app.command("tenants:discard nobody")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("no tenant has the slug `nobody`");
+
+    assert_eq!(status("acme").await, Some(TenantStatus::Active));
+    provisioning.drop().await;
+}
+
+fn setup_that_hangs() -> Application {
+    common::with_provisioning_through(r#"[ "$1" = tenant:setup ] && { : > "$TENANCY_TEST_MARKER"; exec sleep 20; }"#)
+}
+
+/// What [`a_killed_run_leaves_a_half_made_tenant_to_discard`] runs in a program of its own, which it kills while the
+/// setup runs. Does nothing in a test run.
+#[laravel::test(app = setup_that_hangs)]
+async fn a_run_that_is_killed(_app: Application) {
+    if std::env::var("TENANCY_TEST_KILLED_RUN").is_err() {
+        return;
+    }
+    let _ = laravel_rust_tenants::create(NewTenant::new("acme", "Acme")).await;
+}
+
+#[laravel::test(app = common::with_provisioning)]
+async fn a_killed_run_leaves_a_half_made_tenant_to_discard(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    let started = marker("killed-run");
+    let run = Process::new([
+        std::env::current_exe().unwrap().into_os_string(),
+        "--exact".into(),
+        "provision::a_run_that_is_killed".into(),
+        "--test-threads=1".into(),
+    ])
+    .env("TENANCY_TEST_KILLED_RUN", "1")
+    .env("TENANCY_TEST_CENTRAL", &provisioning.central.0)
+    .env("TENANCY_TEST_MARKER", &started)
+    .forever()
+    .quietly()
+    .start()
+    .unwrap();
+    assert!(until(90, async || started.exists()).await, "the setup started");
+
+    Process::new(["kill", "-9", &run.id().unwrap().to_string()])
+        .run()
+        .await
+        .unwrap();
+    run.wait().await.unwrap();
+    std::fs::remove_file(&started).unwrap();
+
+    assert_eq!(status("acme").await, Some(TenantStatus::Provisioning));
+    let again = laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(again.contains("`tenants:discard acme` removes it"), "{again}");
+    app.command("tenants:discard acme").await.assert_successful();
+    assert_nothing_made(&provisioning).await;
+    laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
+        .await
+        .unwrap();
+    assert_eq!(status("acme").await, Some(TenantStatus::Active));
+    provisioning.drop().await;
 }

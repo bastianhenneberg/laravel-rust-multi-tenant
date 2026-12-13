@@ -4,15 +4,15 @@
 # one doesn't. `scripts/rust-like-ci.sh 1.101.0` tries another version, as before raising .github/rust-version. Run it
 # on a clean checkout: `cargo package` refuses uncommitted changes.
 #
-# Downloads and builds are kept in ~/.cache/laravel-rust-tenancy-ci/<version>, owned by you; delete the folder to free
+# Downloads and builds are kept in ~/.cache/laravel-rust-tenants-ci/<version>, owned by you; delete the folder to free
 # the space. The database and its network are removed at the end.
 set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 version=${1:-$(cat "$root/.github/rust-version")}
-image="laravel-rust-tenancy-ci:$version"
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/laravel-rust-tenancy-ci/$version"
-run="laravel-rust-tenancy-ci-$$"
+image="laravel-rust-tenants-ci:$version"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/laravel-rust-tenants-ci/$version"
+run="laravel-rust-tenants-ci-$$"
 mkdir -p "$cache/cargo" "$cache/target"
 
 printf 'FROM rust:%s\nRUN rustup component add rustfmt clippy\n' "$version" |

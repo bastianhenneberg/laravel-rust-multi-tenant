@@ -11,7 +11,7 @@ use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
-use laravel_rust_tenancy::{DomainKind, TenancyServiceProvider, Tenant, TenantDomain, TenantStatus};
+use laravel_rust_tenants::{DomainKind, TenancyServiceProvider, Tenant, TenantDomain, TenantStatus};
 
 laravel::db::migrations!(fn migrations = "tests/migrations");
 
@@ -103,7 +103,8 @@ fn processes_app(before: &str, adjust: fn(TenancyServiceProvider) -> TenancyServ
         r#"{before}
 TENANCY_TEST_COMMAND="$*" exec "$0" --exact processes::child --nocapture --test-threads=1"#
     );
-    let central = process_database();
+    // A test that runs in a program of its own works on the central database its test made.
+    let central = std::env::var("TENANCY_TEST_CENTRAL").unwrap_or_else(|_| process_database());
     processes(move || {
         adjust(TenancyServiceProvider::new().program([
             "sh".into(),
@@ -115,7 +116,7 @@ TENANCY_TEST_COMMAND="$*" exec "$0" --exact processes::child --nocapture --test-
     .with_env("DATABASE_URL", format!("{base}/{central}"))
     .with_env(
         "TENANCY_PROVISION_DATABASE_URL",
-        provisioning_url(&provisioner(&central)),
+        provisioning_url(&provisioner(&central), &central),
     )
 }
 
@@ -124,12 +125,12 @@ pub fn provisioner(central: &str) -> String {
     central.replace("_processes", "_provisioner")
 }
 
-/// The provisioning connection as `role`.
-pub fn provisioning_url(role: &str) -> String {
+/// The provisioning connection as `role`, to the central database `central`.
+pub fn provisioning_url(role: &str, central: &str) -> String {
     let mut url = url::Url::parse(&std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL")).unwrap();
     url.set_username(role).unwrap();
     url.set_password(Some(PROVISIONER_PASSWORD)).unwrap();
-    url.set_path("postgres");
+    url.set_path(central);
     String::from(url)
 }
 
@@ -171,6 +172,8 @@ fn processes(provider: impl Fn() -> TenancyServiceProvider + 'static) -> Applica
             errors.report_all(|error| REPORTED.lock().unwrap().push(error.to_string()));
         })
         .with_envs([
+            // One key for every program of a test, as a tenant's password one encrypted another decrypts.
+            ("APP_KEY", "base64:dGVuYW5jeSB0ZXN0cyBzaGFyZSB0aGlzIGtleSEhIUE="),
             ("APP_URL", "http://central.test"),
             ("CACHE_STORE", "database"),
             ("SESSION_DRIVER", "database"),
@@ -195,7 +198,7 @@ pub fn reported(text: &str) -> usize {
 
 /// What a tenant's scheduled task does: notes who it ran as, and queues a job.
 async fn note_the_minute() -> laravel::Result<()> {
-    let slug = laravel_rust_tenancy::current().map_or_default(|tenant| tenant.slug);
+    let slug = laravel_rust_tenants::current().map_or_default(|tenant| tenant.slug);
     let body = format!("scheduled for {slug}");
     db::query!("INSERT INTO notes (body) VALUES ({body})").insert().await?;
     crate::processes::WriteNote {
@@ -208,7 +211,7 @@ async fn note_the_minute() -> laravel::Result<()> {
 
 /// Who the request runs as, and the note in the database it reads.
 async fn whoami() -> laravel::Result<Json<Value>> {
-    let Some(tenant) = laravel_rust_tenancy::current() else {
+    let Some(tenant) = laravel_rust_tenants::current() else {
         return Ok(Json(json!({ "tenant": null })));
     };
     let note = db::query!("SELECT body FROM notes").scalar::<String>().await?;
@@ -272,7 +275,7 @@ impl TestTenant {
     }
 
     pub async fn drop(self) {
-        laravel_rust_tenancy::forget(self.tenant.id);
+        laravel_rust_tenants::forget(self.tenant.id);
         let admin = server("postgres");
         sql(&admin, format!("DROP DATABASE {} WITH (FORCE)", self.database)).await;
         sql(&admin, format!("DROP ROLE {}", self.database)).await;

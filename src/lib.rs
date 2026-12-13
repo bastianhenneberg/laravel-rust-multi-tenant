@@ -3,11 +3,11 @@
 //!
 //! The application keeps its own database for what is about all tenants: the `tenants` and `tenant_domains` tables,
 //! and its own pages under its own hosts. Each tenant has a database of its own on the same server, with a role that
-//! may connect to it and no other. A request to one of a tenant's verified hosts runs as that tenant: every query,
+//! no other tenant shares and that opens no other tenant's database. A request to one of a tenant's verified hosts runs as that tenant: every query,
 //! the session, the cache and the queue go to its database, without a `tenant_id` column anywhere.
 //!
 //! ```ignore
-//! use laravel_rust_tenancy::TenancyServiceProvider;
+//! use laravel_rust_tenants::TenancyServiceProvider;
 //!
 //! Application::configure().with_providers(|providers| {
 //!     providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"]));
@@ -39,7 +39,7 @@ use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
 pub use connection::{connection_name, forget};
-pub use provision::{NewTenant, ProvisionTenant, create};
+pub use provision::{NewTenant, ProvisionTenant, create, discard};
 pub use scope::{CurrentTenant, current, run};
 pub use tenant::{DomainKind, Tenant, TenantDomain, TenantStatus};
 

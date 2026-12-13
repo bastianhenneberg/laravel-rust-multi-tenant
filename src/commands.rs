@@ -17,7 +17,7 @@ async fn list(console: &mut Console) -> laravel::Result<u8> {
             tenant.id.to_string(),
             tenant.slug,
             tenant.name,
-            status_name(tenant.status).to_owned(),
+            tenant.status.name().to_owned(),
             host,
             tenant.database,
         ]);
@@ -48,7 +48,7 @@ async fn activate(
 
 /// Moves the tenant between active and suspended; one being made stays as it is.
 async fn set_status(console: &mut Console, slug: &str, status: TenantStatus) -> laravel::Result<u8> {
-    let name = status_name(status);
+    let name = status.name();
     let slug = slug.to_owned();
     let changed = central({
         let slug = slug.clone();
@@ -68,12 +68,4 @@ async fn set_status(console: &mut Console, slug: &str, status: TenantStatus) -> 
     }
     console.success(format!("Tenant `{slug}` is {name}."));
     Ok(0)
-}
-
-fn status_name(status: TenantStatus) -> &'static str {
-    match status {
-        TenantStatus::Active => "active",
-        TenantStatus::Suspended => "suspended",
-        TenantStatus::Provisioning => "provisioning",
-    }
 }

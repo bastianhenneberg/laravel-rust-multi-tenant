@@ -5,7 +5,7 @@ use laravel::testing::prelude::*;
 use serde_json::json;
 
 use laravel::model::update;
-use laravel_rust_tenancy::{Tenant, TenantStatus};
+use laravel_rust_tenants::{Tenant, TenantStatus};
 
 use crate::common::{self, CENTRAL, TestTenant};
 

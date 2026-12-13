@@ -24,7 +24,8 @@ pub struct Tenant {
     pub status: TenantStatus,
     /// The tenant's database on the central connection's server.
     pub database: String,
-    /// The role the tenant's connection signs in as, which may connect to its database and no other.
+    /// The role the tenant's connection signs in as: no other tenant's role may open its database, and it may open no
+    /// other tenant's.
     pub db_username: String,
     /// The role's password, encrypted with the application's key.
     #[serde(skip)]
@@ -51,6 +52,17 @@ pub enum TenantStatus {
     Suspended,
     /// It is being made: its hosts answer `404`, and no command looks at it.
     Provisioning,
+}
+
+impl TenantStatus {
+    /// Its name, as the `status` column stores it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Suspended => "suspended",
+            Self::Provisioning => "provisioning",
+        }
+    }
 }
 
 /// A host a tenant answers at.

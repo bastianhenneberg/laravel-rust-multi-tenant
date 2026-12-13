@@ -8,7 +8,7 @@
 use laravel::config::Section;
 use laravel::config::database::{ConnectionConfig, Source};
 use laravel::console::{Console, command};
-use laravel::db::{self, AssertSqlSafe, Connection};
+use laravel::db::{self, AssertSqlSafe, Connection, Transaction};
 use laravel::queue::{Queueable, job};
 
 use crate::framework_gaps::tenant_processes::tenant_process;
@@ -21,6 +21,9 @@ pub(crate) const PROVISION_URL: &str = "TENANCY_PROVISION_DATABASE_URL";
 
 /// The longest subdomain label a tenant may have.
 const SLUG_AT_MOST: usize = 30;
+
+/// The longest name a tenant may have, as the column holds it.
+const NAME_AT_MOST: usize = 255;
 
 /// The longest name PostgreSQL keeps for a database or a role, in bytes.
 const IDENTIFIER_AT_MOST: usize = 63;
@@ -80,48 +83,114 @@ impl NewTenant {
 
 /// Makes a tenant, active once it is done.
 ///
-/// In order: its row and subdomain in the central database, a role that may sign in to its database and no other, the
-/// database with the application's migrations, and then the application's setup command in the tenant's process,
-/// which gets `--admin <email>` when the tenant has a first administrator.
+/// In order: its row and subdomain in the central database, a role that may only sign in, a database owned by that
+/// role and closed to every other role, the application's migrations, and then the application's setup command in the
+/// tenant's process, which gets `--admin <email>` when the tenant has a first administrator.
 ///
-/// When a step fails, what this call made is removed again, and the error names the step.
+/// When a step fails, what this call made is removed again, and the error names the step. The steps run in a task of
+/// their own: a caller that stops waiting, as a job past its timeout, doesn't stop them halfway. A process that is
+/// killed does; its tenant stays `provisioning`, and [`discard`] removes it.
 ///
 /// # Errors
 ///
-/// `422` when the slug, the name or the administrator can't be taken, or the slug or host is taken already; `500`
-/// when a step fails, or `TENANCY_PROVISION_DATABASE_URL` is missing or names another server.
+/// `422` when the slug, the name or the administrator can't be taken, the slug or host is taken already, or the tenant
+/// is being made or was left half made; `500` when a step fails, `TENANCY_PROVISION_DATABASE_URL` is missing or names
+/// another server, or the central database, `postgres` or `template1` is still open to every role.
 pub async fn create(new: NewTenant) -> laravel::Result<Tenant> {
     let settings = laravel::resolve::<Settings>().await?;
     let plan = Plan::check(&new, &settings)?;
-    let admin = provision_connection(&settings)?;
-    let tenant = match Box::pin(plan.insert(&new)).await {
-        Ok(tenant) => tenant,
-        Err(error) => {
-            admin.disconnect();
-            return Err(error);
-        }
+    let provisioner = Provisioner::connect(&settings)?;
+    provisioner.refuse_open_databases(&plan.central).await?;
+    let Some(lock) = lock(&settings, &plan.name).await? else {
+        return Err(laravel::abort_with(
+            422,
+            format!("tenant `{}` is being made right now", plan.slug),
+        ));
     };
-    let mut made = Made::default();
-    let result = Box::pin(plan.build(&admin, &tenant, &settings, &new, &mut made)).await;
-    let tenant = match result {
-        Ok(tenant) => tenant,
-        Err(error) => {
-            let left = made.undo(&admin, &plan, tenant.id).await;
-            admin.disconnect();
-            return Err(match left {
-                None => laravel::abort_with(500, format!("tenant `{}` wasn't made: {error}", new.slug)),
-                Some(left) => laravel::abort_with(
-                    500,
-                    format!(
-                        "tenant `{}` wasn't made: {error}; {left} could not be removed, remove it by hand",
-                        new.slug
+    let tenant = Box::pin(plan.insert(&new)).await?;
+    let made = laravel::task::spawn(async move {
+        let mut made = Made::default();
+        let built = Box::pin(plan.build(&provisioner, &tenant, &settings, &new, &mut made)).await;
+        let result = match built {
+            Ok(tenant) => Ok(tenant),
+            Err(error) => Err(
+                match remove(&provisioner, &plan.name, &plan.slug, tenant.id, &made).await {
+                    None => laravel::abort_with(500, format!("tenant `{}` wasn't made: {error}", plan.slug)),
+                    Some(left) => laravel::abort_with(
+                        500,
+                        format!(
+                            "tenant `{}` wasn't made: {error}; {left} could not be removed: once that is fixed, \
+                             `tenants:discard {}` removes the rest",
+                            plan.slug, plan.slug
+                        ),
                     ),
-                ),
-            });
-        }
+                },
+            ),
+        };
+        let _ = lock.rollback().await;
+        result
+    });
+    made.await?
+}
+
+/// Removes a tenant a stopped run left half made.
+///
+/// A run is stopped as when its process is killed. This removes the tenant's database if its role owns it, its role,
+/// and its row. A tenant that is active or suspended, or being made right now, stays as it is.
+///
+/// # Errors
+///
+/// `404` when no tenant has the slug; `422` when it isn't half made, or is being made right now; `500` when the
+/// provisioning connection can't be used or something can't be removed.
+pub async fn discard(slug: &str) -> laravel::Result<()> {
+    let settings = laravel::resolve::<Settings>().await?;
+    let slug = slug.to_owned();
+    let tenant = central({
+        let slug = slug.clone();
+        async move { Tenant::query().filter(Tenant::slug.eq(slug)).first().await }
+    })
+    .await?
+    .ok_or_else(|| laravel::abort_with(404, format!("no tenant has the slug `{slug}`")))?;
+    if tenant.status != TenantStatus::Provisioning {
+        return Err(laravel::abort_with(
+            422,
+            format!("tenant `{slug}` isn't half made: it is {}", tenant.status.name()),
+        ));
+    }
+    let provisioner = Provisioner::connect(&settings)?;
+    let Some(lock) = lock(&settings, &tenant.database).await? else {
+        return Err(laravel::abort_with(
+            422,
+            format!("tenant `{slug}` is being made right now"),
+        ));
     };
-    admin.disconnect();
-    Ok(tenant)
+    let made = Made {
+        role: provisioner.role_exists(&tenant.db_username).await?,
+        database: provisioner.owns(&tenant.database, &tenant.db_username).await?,
+    };
+    let left = remove(&provisioner, &tenant.database, &slug, tenant.id, &made).await;
+    let _ = lock.rollback().await;
+    match left {
+        None => Ok(()),
+        Some(left) => Err(laravel::abort_with(
+            500,
+            format!("tenant `{slug}` wasn't discarded: {left} could not be removed"),
+        )),
+    }
+}
+
+/// A lock on the tenant named `name` while it is made or discarded, held by a transaction on the central connection:
+/// it ends with the transaction, or with the connection when its process is killed. `None` while another holds it.
+async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Transaction<'static>>> {
+    let mut transaction = db::connection(&settings.central)?.begin().await?;
+    let key = literal(&format!("laravel-rust-tenants {name}"));
+    let locked = transaction
+        .query(AssertSqlSafe(format!(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended({key}, 0))"
+        )))
+        .scalar::<bool>()
+        .await?;
+    Ok((locked == Some(true)).then_some(transaction))
 }
 
 /// The names a new tenant gets, checked before anything is made.
@@ -129,6 +198,8 @@ pub async fn create(new: NewTenant) -> laravel::Result<Tenant> {
 struct Plan {
     slug: String,
     host: String,
+    /// The central database.
+    central: String,
     /// The tenant's database, and its role.
     name: String,
     setup: Option<String>,
@@ -140,14 +211,26 @@ impl Plan {
         if let Some(fault) = slug_fault(&slug, settings) {
             return Err(laravel::abort_with(422, format!("the slug `{slug}` {fault}")));
         }
-        if new.name.trim().is_empty() {
-            return Err(laravel::abort_with(422, "a tenant needs a name"));
-        }
-        if new.admin.is_some() && settings.setup_command.is_none() {
+        let name = new.name.trim();
+        if name.is_empty() || name.chars().count() > NAME_AT_MOST {
             return Err(laravel::abort_with(
                 422,
-                "a first administrator needs the application's setup command: name it with `setup_command`",
+                format!("a tenant needs a name of 1 to {NAME_AT_MOST} characters"),
             ));
+        }
+        if let Some(admin) = &new.admin {
+            if settings.setup_command.is_none() {
+                return Err(laravel::abort_with(
+                    422,
+                    "a first administrator needs the application's setup command: name it with `setup_command`",
+                ));
+            }
+            if !is_address(admin) {
+                return Err(laravel::abort_with(
+                    422,
+                    format!("`{admin}` isn't an email address for the first administrator"),
+                ));
+            }
         }
         let Some(base) = settings.subdomain_base.as_deref() else {
             return Err(laravel::abort_with(
@@ -156,20 +239,21 @@ impl Plan {
             ));
         };
         let central = central_database(settings)?;
-        let name = format!("{central}_{}", slug.replace('-', "_"));
-        if name.len() > IDENTIFIER_AT_MOST {
+        let database = format!("{central}_{}", slug.replace('-', "_"));
+        if database.len() > IDENTIFIER_AT_MOST {
             return Err(laravel::abort_with(
                 422,
                 format!(
-                    "the database `{name}` would be longer than PostgreSQL's {IDENTIFIER_AT_MOST} bytes: choose a \
-                     shorter slug"
+                    "the database `{database}` would be longer than PostgreSQL's {IDENTIFIER_AT_MOST} bytes: choose \
+                     a shorter slug"
                 ),
             ));
         }
         Ok(Self {
             host: format!("{slug}.{base}"),
             slug,
-            name,
+            central,
+            name: database,
             setup: settings.setup_command.clone(),
         })
     }
@@ -209,19 +293,33 @@ impl Plan {
             .await
         }))
         .await;
-        inserted.map_err(|error| {
-            if db::is_unique_violation(&error) {
-                laravel::abort_with(422, format!("a tenant with the slug `{}` exists already", self.slug))
-            } else {
-                error
-            }
-        })
+        match inserted {
+            Ok(tenant) => Ok(tenant),
+            Err(error) if db::is_unique_violation(&error) => Err(self.taken().await),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Why the slug is taken: by a tenant, or by one a stopped run left half made.
+    async fn taken(&self) -> laravel::Error {
+        let slug = self.slug.clone();
+        let existing = central(async move { Tenant::query().filter(Tenant::slug.eq(slug)).first().await }).await;
+        match existing {
+            Ok(Some(tenant)) if tenant.status == TenantStatus::Provisioning => laravel::abort_with(
+                422,
+                format!(
+                    "tenant `{0}` was left half made by a run that stopped: `tenants:discard {0}` removes it",
+                    self.slug
+                ),
+            ),
+            _ => laravel::abort_with(422, format!("a tenant with the slug `{}` exists already", self.slug)),
+        }
     }
 
     /// Everything after the row; `made` notes each thing made, for the way back.
     async fn build(
         &self,
-        admin: &Connection,
+        provisioner: &Provisioner,
         tenant: &Tenant,
         settings: &Settings,
         new: &NewTenant,
@@ -229,24 +327,23 @@ impl Plan {
     ) -> laravel::Result<Tenant> {
         let role = quote(&self.name);
         let verifier = postgres_protocol::password::scram_sha_256(tenant.db_password.as_bytes());
-        step(
-            admin,
-            format!(
+        provisioner
+            .step(format!(
                 "CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS \
                  PASSWORD '{verifier}'"
-            ),
-        )
-        .await
-        .map_err(|error| laravel::abort_with(500, format!("its role couldn't be made: {error}")))?;
+            ))
+            .await
+            .map_err(|reason| laravel::abort_with(500, format!("its role couldn't be made: {reason}")))?;
         made.role = true;
         // The provisioning role acts as the tenant's while it makes the database the role's and closes it to others.
-        step(admin, format!("GRANT {role} TO CURRENT_USER"))
+        provisioner
+            .step(format!("GRANT {role} TO CURRENT_USER"))
             .await
-            .map_err(|error| laravel::abort_with(500, format!("its role couldn't be taken on: {error}")))?;
-        let database = make_database(admin, &role, made).await;
-        let given_up = step(admin, format!("REVOKE {role} FROM CURRENT_USER")).await;
+            .map_err(|reason| laravel::abort_with(500, format!("its role couldn't be taken on: {reason}")))?;
+        let database = make_database(provisioner, &role, made).await;
+        let given_up = provisioner.step(format!("REVOKE {role} FROM CURRENT_USER")).await;
         database?;
-        given_up.map_err(|error| laravel::abort_with(500, format!("its role couldn't be given up: {error}")))?;
+        given_up.map_err(|reason| laravel::abort_with(500, format!("its role couldn't be given up: {reason}")))?;
 
         run_in_tenant(
             tenant,
@@ -255,7 +352,7 @@ impl Plan {
             &self.host,
         )
         .await
-        .map_err(|error| laravel::abort_with(500, format!("its migrations failed{error}")))?;
+        .map_err(|reason| laravel::abort_with(500, failed("its migrations failed", reason)))?;
         if let Some(setup) = &self.setup {
             let mut arguments = vec![setup.as_str(), "--no-interaction"];
             if let Some(email) = &new.admin {
@@ -263,7 +360,9 @@ impl Plan {
             }
             run_in_tenant(tenant, settings, &arguments, &self.host)
                 .await
-                .map_err(|error| laravel::abort_with(500, format!("the setup command `{setup}` failed{error}")))?;
+                .map_err(|reason| {
+                    laravel::abort_with(500, failed(&format!("the setup command `{setup}` failed"), reason))
+                })?;
         }
 
         let id = tenant.id;
@@ -277,60 +376,66 @@ impl Plan {
     }
 }
 
-/// The tenant's database, owned by its role and closed to every other.
-async fn make_database(admin: &Connection, role: &str, made: &mut Made) -> laravel::Result<()> {
-    step(admin, format!("CREATE DATABASE {role} OWNER {role}"))
-        .await
-        .map_err(|error| laravel::abort_with(500, format!("its database couldn't be made: {error}")))?;
-    made.database = true;
-    step(
-        admin,
-        format!("REVOKE CONNECT, TEMPORARY ON DATABASE {role} FROM PUBLIC"),
-    )
-    .await
-    .map_err(|error| laravel::abort_with(500, format!("its database couldn't be closed to others: {error}")))
+/// `what`, followed by why when that is known.
+fn failed(what: &str, reason: Option<String>) -> String {
+    match reason {
+        Some(reason) => format!("{what}: {reason}"),
+        None => what.to_owned(),
+    }
 }
 
-/// What a call to [`create`] made, so a failure removes that and nothing else.
+/// The tenant's database, owned by its role and closed to every other.
+async fn make_database(provisioner: &Provisioner, role: &str, made: &mut Made) -> laravel::Result<()> {
+    provisioner
+        .step(format!("CREATE DATABASE {role} OWNER {role}"))
+        .await
+        .map_err(|reason| laravel::abort_with(500, format!("its database couldn't be made: {reason}")))?;
+    made.database = true;
+    provisioner
+        .step(format!("REVOKE CONNECT, TEMPORARY ON DATABASE {role} FROM PUBLIC"))
+        .await
+        .map_err(|reason| laravel::abort_with(500, format!("its database couldn't be closed to others: {reason}")))
+}
+
+/// What a run made, so the way back removes that and nothing else.
 #[derive(Debug, Default)]
 struct Made {
     role: bool,
     database: bool,
 }
 
-impl Made {
-    /// Removes what was made, the tenant's rows last; what couldn't be removed, if anything.
-    async fn undo(&self, admin: &Connection, plan: &Plan, id: i64) -> Option<String> {
-        let name = quote(&plan.name);
-        let mut left = Vec::new();
-        if self.database {
-            // Dropping it takes acting as its owner again.
-            let _ = step(admin, format!("GRANT {name} TO CURRENT_USER")).await;
-            if step(admin, format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
-                .await
-                .is_err()
-            {
-                left.push(format!("the database `{}`", plan.name));
-            }
+/// Removes what was made of the tenant `name`, its rows last, and only when nothing else is left: a row that names a
+/// database or role still there keeps them in `tenants:list`. What couldn't be removed, if anything.
+async fn remove(provisioner: &Provisioner, name: &str, slug: &str, id: i64, made: &Made) -> Option<String> {
+    let quoted = quote(name);
+    let mut left = Vec::new();
+    if made.database {
+        // Dropping it takes acting as its owner again.
+        let _ = provisioner.step(format!("GRANT {quoted} TO CURRENT_USER")).await;
+        if provisioner
+            .step(format!("DROP DATABASE IF EXISTS {quoted} WITH (FORCE)"))
+            .await
+            .is_err()
+        {
+            left.push(format!("the database `{name}`"));
         }
-        if self.role && step(admin, format!("DROP ROLE IF EXISTS {name}")).await.is_err() {
-            left.push(format!("the role `{}`", plan.name));
-        }
-        // With the database or role still there, the row keeps naming them: `tenants:list` shows it.
-        if left.is_empty() {
-            let removed = central(async move {
-                db::query!("DELETE FROM tenant_domains WHERE tenant_id = {id}")
-                    .delete()
-                    .await?;
-                db::query!("DELETE FROM tenants WHERE id = {id}").delete().await
-            })
-            .await;
-            if removed.is_err() {
-                left.push(format!("the row of tenant `{}`", plan.slug));
-            }
-        }
-        (!left.is_empty()).then(|| left.join(" and "))
     }
+    if made.role && provisioner.step(format!("DROP ROLE IF EXISTS {quoted}")).await.is_err() {
+        left.push(format!("the role `{name}`"));
+    }
+    if left.is_empty() {
+        let removed = central(async move {
+            db::query!("DELETE FROM tenant_domains WHERE tenant_id = {id}")
+                .delete()
+                .await?;
+            db::query!("DELETE FROM tenants WHERE id = {id}").delete().await
+        })
+        .await;
+        if removed.is_err() {
+            left.push(format!("the row of tenant `{slug}`"));
+        }
+    }
+    (!left.is_empty()).then(|| left.join(" and "))
 }
 
 /// Why `slug` can't be a tenant's subdomain label, if it can't.
@@ -357,6 +462,21 @@ fn slug_fault(slug: &str, settings: &Settings) -> Option<String> {
     None
 }
 
+/// Whether `address` can be a first administrator's email address: one `@`, a local part without spaces that doesn't
+/// read as an option, and a domain name with a dot.
+fn is_address(address: &str) -> bool {
+    let Some((local, domain)) = address.rsplit_once('@') else {
+        return false;
+    };
+    let domain_ok = matches!(url::Host::parse(domain), Ok(url::Host::Domain(name)) if name.contains('.'));
+    !local.is_empty()
+        && local.len() <= 64
+        && address.len() <= 254
+        && !address.starts_with('-')
+        && !address.chars().any(|c| c.is_whitespace() || c.is_control())
+        && domain_ok
+}
+
 /// The name of the central database, which names the tenants' databases.
 fn central_database(settings: &Settings) -> laravel::Result<String> {
     let database = settings
@@ -369,31 +489,107 @@ fn central_database(settings: &Settings) -> laravel::Result<String> {
         .ok_or_else(|| laravel::abort_with(500, "the default connection names no database"))
 }
 
-/// The connection that makes roles and databases: `TENANCY_PROVISION_DATABASE_URL`, on the central connection's server.
-fn provision_connection(settings: &Settings) -> laravel::Result<Connection> {
-    let Some(url) = laravel::config()
-        .section::<Provisioning>()
-        .url
-        .clone()
-        .filter(|url| !url.is_empty())
-    else {
-        return Err(laravel::abort_with(
-            500,
-            format!("making a tenant needs `{PROVISION_URL}`, a role that may create databases and roles"),
-        ));
-    };
-    let provision = server_of(&Source::Url(url.clone()));
-    let central = settings.base.as_ref().and_then(|base| server_of(&base.source));
-    match (provision, central) {
-        (Some(provision), Some(central)) if provision.host == central.host && provision.port == central.port => {}
-        _ => {
+/// The connection that makes roles and databases, `TENANCY_PROVISION_DATABASE_URL`; closed when it is dropped.
+struct Provisioner(Connection);
+
+impl Drop for Provisioner {
+    fn drop(&mut self) {
+        self.0.disconnect();
+    }
+}
+
+impl Provisioner {
+    /// The provisioning connection, on the central connection's server.
+    fn connect(settings: &Settings) -> laravel::Result<Self> {
+        let Some(url) = laravel::config()
+            .section::<Provisioning>()
+            .url
+            .clone()
+            .filter(|url| !url.is_empty())
+        else {
             return Err(laravel::abort_with(
                 500,
-                format!("`{PROVISION_URL}` has to name the central connection's server, where tenants sign in"),
+                format!("making a tenant needs `{PROVISION_URL}`, a role that may create databases and roles"),
             ));
+        };
+        let provision = server_of(&Source::Url(url.clone()));
+        let central = settings.base.as_ref().and_then(|base| server_of(&base.source));
+        match (provision, central) {
+            (Some(provision), Some(central)) if provision.host == central.host && provision.port == central.port => {}
+            _ => {
+                return Err(laravel::abort_with(
+                    500,
+                    format!("`{PROVISION_URL}` has to name the central connection's server, where tenants sign in"),
+                ));
+            }
+        }
+        Ok(Self(
+            db::manager().connect(ConnectionConfig::new(url).max_connections(1))?,
+        ))
+    }
+
+    /// Refuses while a database every tenant's role could open is still open to every role: the central one, which
+    /// lists every tenant, and the two every server has.
+    async fn refuse_open_databases(&self, central: &str) -> laravel::Result<()> {
+        let open = self
+            .0
+            .query(AssertSqlSafe(format!(
+                "SELECT string_agg(datname, ', ' ORDER BY datname) FROM pg_database \
+                 WHERE datname IN ({}, 'postgres', 'template1') AND datallowconn \
+                 AND has_database_privilege('public', oid, 'CONNECT')",
+                literal(central)
+            )))
+            .scalar::<Option<String>>()
+            .await?;
+        match open.flatten() {
+            Some(open) => Err(laravel::abort_with(
+                500,
+                format!(
+                    "the databases {open} are open to every role, a tenant's too: run `REVOKE CONNECT, TEMPORARY ON \
+                     DATABASE <name> FROM PUBLIC` for each, after `GRANT CONNECT` to the roles that use them, such as \
+                     the application's and the provisioning role"
+                ),
+            )),
+            None => Ok(()),
         }
     }
-    db::manager().connect(ConnectionConfig::new(url).max_connections(1))
+
+    async fn role_exists(&self, role: &str) -> laravel::Result<bool> {
+        let exists = self
+            .0
+            .query(AssertSqlSafe(format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {})",
+                literal(role)
+            )))
+            .scalar::<bool>()
+            .await?;
+        Ok(exists == Some(true))
+    }
+
+    /// Whether `database` exists and `role` owns it: a database of that name made by anyone else isn't the tenant's.
+    async fn owns(&self, database: &str, role: &str) -> laravel::Result<bool> {
+        let owned = self
+            .0
+            .query(AssertSqlSafe(format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = {} AND pg_get_userbyid(datdba) = {})",
+                literal(database),
+                literal(role)
+            )))
+            .scalar::<bool>()
+            .await?;
+        Ok(owned == Some(true))
+    }
+
+    /// Runs one statement that can't run in a transaction, as `CREATE DATABASE`; why it failed, in the database's
+    /// words only: the framework's message names the statement, and one holds the role's password verifier.
+    async fn step(&self, statement: String) -> Result<(), String> {
+        match self.0.query(AssertSqlSafe(statement)).unprepared().await {
+            Ok(_) => Ok(()),
+            Err(error) => Err(error
+                .downcast_ref::<db::DatabaseError>()
+                .map_or_else(|| "the statement failed".to_owned(), ToString::to_string)),
+        }
+    }
 }
 
 /// Where a connection goes.
@@ -429,25 +625,24 @@ fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// Runs one statement that can't run in a transaction, as `CREATE DATABASE`; why it failed, in the database's words
-/// only: the framework's message names the statement, and one holds the role's password verifier.
-async fn step(admin: &Connection, statement: String) -> Result<(), String> {
-    match admin.query(AssertSqlSafe(statement)).unprepared().await {
-        Ok(_) => Ok(()),
-        Err(error) => Err(error
-            .downcast_ref::<db::DatabaseError>()
-            .map_or_else(|| "the statement failed".to_owned(), ToString::to_string)),
-    }
+/// `text` as a PostgreSQL string literal.
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
 }
 
-/// Runs the application with `arguments` in the tenant's process; what went wrong, as `: …`, if it failed.
-async fn run_in_tenant(tenant: &Tenant, settings: &Settings, arguments: &[&str], host: &str) -> Result<(), String> {
+/// Runs the application with `arguments` in the tenant's process; why it failed, when that is known.
+async fn run_in_tenant(
+    tenant: &Tenant,
+    settings: &Settings,
+    arguments: &[&str],
+    host: &str,
+) -> Result<(), Option<String>> {
     let arguments: Vec<String> = arguments.iter().map(|argument| (*argument).to_owned()).collect();
-    let process = tenant_process(tenant, settings, &arguments, Some(host)).map_err(|error| format!(": {error}"))?;
+    let process = tenant_process(tenant, settings, &arguments, Some(host)).map_err(|error| Some(error.to_string()))?;
     match process.run().await {
         Ok(result) if result.successful() => Ok(()),
-        Ok(_) => Err(String::new()),
-        Err(error) => Err(format!(": {error}")),
+        Ok(_) => Err(None),
+        Err(error) => Err(Some(error.to_string())),
     }
 }
 
@@ -475,8 +670,9 @@ impl ProvisionTenant {
     }
 }
 
-// Once: a failure removed what it made, and the next try would only fail the same way.
-#[job(tries = 1)]
+// Once: a failure removed what it made, and the next try would only fail the same way. Long enough for an
+// application's migrations and setup; past it the worker stops waiting, and the steps still end on their own.
+#[job(tries = 1, timeout = 30.minutes())]
 impl ProvisionTenant {
     async fn handle(self) -> laravel::Result<()> {
         Box::pin(create(NewTenant {
@@ -507,6 +703,26 @@ async fn create_command(
         Ok(tenant) => {
             let host = tenant.primary_host().await?.unwrap_or_default();
             console.success(format!("Tenant `{}` is ready at {host}.", tenant.slug));
+            Ok(0)
+        }
+        Err(error) => {
+            console.error(error.to_string());
+            Ok(1)
+        }
+    }
+}
+
+/// Removes a tenant a stopped run left half made (`provisioning`): its database if its role owns it, its role, and
+/// its row.
+#[command("tenants:discard")]
+async fn discard_command(
+    /// The half-made tenant's slug.
+    slug: String,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    match Box::pin(discard(&slug)).await {
+        Ok(()) => {
+            console.success(format!("Tenant `{slug}` was discarded."));
             Ok(0)
         }
         Err(error) => {
@@ -569,6 +785,48 @@ mod tests {
         assert_eq!(fits.name.len(), 63);
         assert_eq!(fits.host, format!("{}.example.com", "a".repeat(22)));
         assert!(refused.to_string().contains("63 bytes"), "{refused}");
+    }
+
+    #[test]
+    fn the_first_label_of_a_central_host_is_reserved() {
+        let settings = Settings {
+            central_hosts: vec!["app.example.com".to_owned()],
+            ..Settings::default()
+        };
+
+        assert_eq!(slug_fault("app", &settings).as_deref(), Some("is reserved"));
+        assert_eq!(slug_fault("apps", &settings), None);
+    }
+
+    #[test]
+    fn a_first_administrator_needs_an_address() {
+        for good in [
+            "chef@acme.de",
+            "a.b+c@sub.acme-gmbh.de",
+            "x@xn--bcher-kva.de",
+            "chef@bücher.de",
+        ] {
+            assert!(is_address(good), "{good}");
+        }
+        for bad in [
+            "",
+            "not an address",
+            "--no-interaction",
+            "-x@acme.de",
+            "@acme.de",
+            "chef@",
+            "chef@localhost",
+            "chef@127.0.0.1",
+            "chef @acme.de",
+            "chef@acme.de\n",
+        ] {
+            assert!(!is_address(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_literal_has_its_quotes_doubled() {
+        assert_eq!(literal("it's"), "'it''s'");
     }
 
     #[test]

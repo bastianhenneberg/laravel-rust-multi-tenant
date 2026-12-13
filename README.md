@@ -2,18 +2,18 @@
 
 Tenants for applications built with [Laravel for Rust](https://laravel.com/rust/docs): each tenant keeps a PostgreSQL database of its own, and a request runs as the tenant whose host it is made to, at a subdomain or at the customer's own domain.
 
-This is a community package. It is not made, maintained or endorsed by Laravel. Deutsch: [README.de.md](https://github.com/bastianhenneberg/laravel-rust-tenancy/blob/main/README.de.md).
+This is a community package. It is not made, maintained or endorsed by Laravel. Deutsch: [README.de.md](https://github.com/bastianhenneberg/laravel-rust-tenants/blob/main/README.de.md).
 
-**Unreleased.** This package is being built; its API will change before its first release. Report vulnerabilities privately as described in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-tenancy/blob/main/SECURITY.md).
+**Unreleased.** This package is being built; its API will change before its first release. Report vulnerabilities privately as described in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-tenants/blob/main/SECURITY.md).
 
 ```rust,ignore
-use laravel_rust_tenancy::TenancyServiceProvider;
+use laravel_rust_tenants::TenancyServiceProvider;
 
 providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"]));
 ```
 
 - **A database per tenant, no `tenant_id` anywhere.** Your models, your migrations and every package stay as they are for one customer. A request to a tenant's host runs inside `db::using_connection`, so every query, the session, the cache and the queue go to the tenant's database.
-- **A role per tenant.** A tenant's connection signs in with a role that may open its database and no other: a query that slipped past the scope still couldn't read another tenant.
+- **A role per tenant.** A tenant's connection signs in with a role that may open its own database and no other tenant's: a query that slipped past the scope still couldn't read another tenant. The central database is closed to it too, once the server is set up as in 4.
 - **Found by host, checked before anything else.** The application's own hosts run as nobody; a tenant's verified host runs as the tenant; every other host answers `404` before anything builds a URL from it. A suspended tenant answers `503`.
 - **Refuses what would be shared.** A session, cache, queue, feature store or workflow store in memory, in files, in a cookie, on Redis or pinned to a connection of its own would be shared by all tenants, and so would failed jobs and batches on a connection of their own, a session cookie for a parent domain, and broadcasting, whose channel names repeat in every tenant. The application doesn't start with any of them, and a central URL whose query names a user, password, database or options doesn't either: it would override the tenant's role.
 - **One query per request.** Finding the tenant is one query on the central database; the tenant's pool opens with its first query and closes its connections after a minute without one.
@@ -27,7 +27,7 @@ providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"])
 ## 1. Install
 
 ```shell
-cargo add laravel-rust-tenancy
+cargo add laravel-rust-tenants
 ```
 
 ## 2. Register the provider
@@ -67,7 +67,7 @@ This makes the tenant `acme`, ready at `acme.<host of APP_URL>`, in order:
 5. the application's setup command, if it named one, in the tenant's process;
 6. the status `active`.
 
-When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is touched. The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and the database's name has to stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server labels and the first label of each central host are reserved. The slug, the database and the role never change, which the table enforces.
+When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is touched. The steps run in a task of their own, so a caller that stops waiting, as a job past its timeout, doesn't stop them halfway; two runs for one tenant never overlap. A process that is killed does stop them: its tenant stays `provisioning`, a new `tenants:create` for it says so, and `tenants:discard` removes it. The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and the database's name has to stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server labels and the first label of each central host are reserved. The slug, the database and the role never change, which the table enforces.
 
 Making roles and databases takes rights the application must not have while it serves requests. They come with a connection of their own, on the central connection's server, which only the console and the central `queue:work` get:
 
@@ -79,7 +79,14 @@ CREATE ROLE tenancy_provisioner LOGIN CREATEDB CREATEROLE PASSWORD '...';
 TENANCY_PROVISION_DATABASE_URL=postgres://tenancy_provisioner:...@db.example.com/postgres
 ```
 
-No superuser: the role makes each tenant's role, acts as it only while it makes its database, and gives it up again, so it can't open a tenant's database afterwards. A tenant's process never gets the variable.
+No superuser, but keep its URL as secret as a superuser's: from PostgreSQL 16 on, a role with `CREATEROLE` keeps the `ADMIN OPTION` on every role it made, and only a superuser can take it away. The provisioning role needs it to remove what a failed run made, and it means the role can take any tenant's role on again, or give it a new password, and so open every tenant's database. It gives a tenant's role up after making its database, which only keeps it from opening one by accident. A tenant's process never gets the variable.
+
+A role can open every database whose `CONNECT` is left to `PUBLIC`, as PostgreSQL leaves it on a new server. `create` refuses to make a tenant while the central database, `postgres` or `template1` is open like that: close them first, and any other database on the server that tenants mustn't open, after granting `CONNECT` to the roles that use them:
+
+```sql
+GRANT CONNECT ON DATABASE app TO app, tenancy_provisioner;
+REVOKE CONNECT, TEMPORARY ON DATABASE app, postgres, template1 FROM PUBLIC;
+```
 
 ```rust,ignore
 TenancyServiceProvider::new()
@@ -88,12 +95,13 @@ TenancyServiceProvider::new()
     .setup_command("tenant:setup")      // run in the new tenant's process, with --admin <email>
 ```
 
-The setup command is the application's: in the tenant's process it can make the first administrator's account without a password and mail them the link to their first password, which then points to the tenant's own host. Without a setup command, `--admin` is refused. A page that shouldn't wait dispatches `ProvisionTenant::new(NewTenant::new("acme", "Acme GmbH").admin(email))` to the central queue, or calls `create` directly.
+The setup command is the application's: in the tenant's process it can make the first administrator's account without a password and mail them the link to their first password, which then points to the tenant's own host. Without a setup command, `--admin` is refused. A page that shouldn't wait dispatches `ProvisionTenant::new(NewTenant::new("acme", "Acme GmbH").admin(email))` to the central queue, which waits up to 30 minutes for it, or calls `create` directly.
 
 | Command | Does |
 | --- | --- |
 | `tenants:create <slug> --name <name> [--admin <email>]` | Makes a tenant, as above; prints its host, never its password |
-| `tenants:list` | Id, slug, name, status, primary host and database of each tenant, one left `provisioning` by a failed cleanup too |
+| `tenants:list` | Id, slug, name, status, primary host and database of each tenant, one left `provisioning` too |
+| `tenants:discard <slug>` | Removes a tenant left `provisioning`: its database if its role owns it, its role, and its row |
 | `tenants:suspend <slug>` / `tenants:activate <slug>` | Its hosts answer `503`, and no worker or scheduler runs for it / it answers again |
 
 ## No switch at run time
@@ -103,7 +111,7 @@ Other packages of this family switch on and off while the application runs. This
 ## Running as a tenant
 
 ```rust,ignore
-use laravel_rust_tenancy::{current, run};
+use laravel_rust_tenants::{current, run};
 
 let users = run(&tenant, async { User::query().count().await }).await??;
 

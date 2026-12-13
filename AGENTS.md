@@ -1,4 +1,4 @@
-# laravel-rust-tenancy
+# laravel-rust-tenants
 
 An open-source Laravel for Rust package for tenants: one PostgreSQL database and one role per tenant, found by the host a
 request is made to, with no `tenant_id` column anywhere. The crate is meant to be read and reused by others, so it is
