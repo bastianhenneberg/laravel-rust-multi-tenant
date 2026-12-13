@@ -199,9 +199,9 @@ async fn work(
     /// empty.
     #[arg(long, default_value_t = 60)]
     max_time: u64,
-    /// Seconds until a tenant whose worker failed is tried again; each failure in a row doubles it, up to half an
-    /// hour.
-    #[arg(long, default_value_t = 60)]
+    /// Seconds until a tenant whose worker failed is tried again, at least 1; each failure in a row doubles it, up
+    /// to half an hour.
+    #[arg(long, default_value_t = BACKOFF)]
     backoff: u64,
     /// Seconds between two looks at which tenants have jobs due.
     #[arg(long, default_value_t = 1)]
@@ -209,7 +209,7 @@ async fn work(
     /// Minutes over which every tenant's next job is looked at, for jobs nothing marked; 0 for never.
     #[arg(long, default_value_t = 60)]
     recheck: u64,
-    /// Stop once no tenant has jobs due and no worker runs.
+    /// Stop once no tenant has jobs due and no worker runs, leaving out tenants that wait after a failure.
     #[arg(long)]
     stop_when_empty: bool,
     console: &mut Console,
@@ -228,13 +228,17 @@ async fn work(
     if max_time > 0 {
         arguments.push(format!("--max-time={max_time}"));
     }
+    if backoff == 0 {
+        console.error(NO_BACKOFF);
+        return Ok(2);
+    }
     let shutdown = console.trap_shutdown()?;
     let mut workers = Children::default();
     let mut failures = Failures::new(backoff);
     let mut look = Recheck::new(recheck, sleep);
     loop {
         for ended in workers.reap().await {
-            if let Some(wait) = failures.after(console, &ended, "worker") {
+            if let Some(wait) = failures.record(console, &ended, "worker") {
                 let saved = central(retry_later(ended.tenant.id, wait)).await;
                 warn_unless_saved(console, &ended.tenant, saved);
             } else {
@@ -247,7 +251,7 @@ async fn work(
         for tenant in look.next_round() {
             settle(console, &tenant, Some(&queues), &mut failures).await;
         }
-        // New jobs move the column to now: a tenant that failed waits here, not only there.
+        // New jobs move the column to now: a tenant that failed waits in `failures`, not in the column.
         let passed_over = [workers.tenants(), failures.waiting()].concat();
         let free = processes.max(1).saturating_sub(workers.len());
         match due_tenants(free, &passed_over).await {
@@ -384,9 +388,9 @@ async fn schedule(
     /// Seconds a tenant's scheduler may run before it is stopped; 0 for no limit.
     #[arg(long, default_value_t = 600)]
     timeout: u64,
-    /// Seconds until a tenant whose scheduler failed is run again; each failure in a row doubles it, up to half an
-    /// hour.
-    #[arg(long, default_value_t = 60)]
+    /// Seconds until a tenant whose scheduler failed is run again, at least 1; each failure in a row doubles it, up
+    /// to half an hour.
+    #[arg(long, default_value_t = BACKOFF)]
     backoff: u64,
     /// Run each tenant's scheduler once, right away, and stop.
     #[arg(long)]
@@ -394,6 +398,10 @@ async fn schedule(
     console: &mut Console,
 ) -> laravel::Result<u8> {
     let settings = laravel::resolve::<Settings>().await?;
+    if backoff == 0 {
+        console.error(NO_BACKOFF);
+        return Ok(2);
+    }
     let arguments = ["schedule:run", "--no-interaction", "--silent-when-idle"].map(str::to_owned);
     let shutdown = console.trap_shutdown()?;
     let mut schedulers = Schedulers {
@@ -481,7 +489,7 @@ impl Schedulers {
     /// asked to stop.
     async fn tend(&mut self, console: &mut Console, shutdown: &Shutdown) -> ControlFlow<()> {
         for ended in self.runs.reap().await {
-            if self.failures.after(console, &ended, "scheduler").is_none() {
+            if self.failures.record(console, &ended, "scheduler").is_none() {
                 // Jobs the scheduler queued on any queue: the tenant's worker takes its own.
                 settle(console, &ended.tenant, None, &mut self.failures).await;
             }
@@ -540,7 +548,7 @@ async fn migrate(
         }
     };
     let arguments = ["migrate", "--force", "--no-interaction"].map(str::to_owned);
-    let mut failures = Failures::new(60);
+    let mut failures = Failures::new(BACKOFF);
     for tenant in tenants {
         // Migrations need no host: without a verified one, links point to the application's own.
         let process = match tenant.primary_host().await {
@@ -662,6 +670,13 @@ pub(crate) fn tenant_process(
         }))
 }
 
+/// The first wait after a tenant's process failed, in seconds, unless `--backoff` says otherwise.
+const BACKOFF: u64 = 60;
+
+/// Why `--backoff 0` is refused: every round would start a failing tenant's process again.
+const NO_BACKOFF: &str = "--backoff needs at least 1 second: with none, a failing tenant would be started again every \
+                          round";
+
 /// How often each tenant's processes failed in a row, and until when it waits before the next try.
 struct Failures {
     backoff: Duration,
@@ -686,9 +701,9 @@ impl Failures {
         wait
     }
 
-    /// After the tenant's `what` ended: when it failed, reports it and returns the wait before the next try; when it
-    /// succeeded, the failures before are forgotten.
-    fn after(&mut self, console: &mut Console, ended: &Ended, what: &str) -> Option<Duration> {
+    /// Records how the tenant's `what` ended: a failure is reported and counted, and the wait before the next try
+    /// returned; a success forgets the failures before.
+    fn record(&mut self, console: &mut Console, ended: &Ended, what: &str) -> Option<Duration> {
         let Some(failure) = ended.failure(what) else {
             self.tenants.remove(&ended.tenant.id);
             return None;
@@ -728,9 +743,10 @@ struct Recheck<T> {
 impl<T> Recheck<T> {
     /// Every `minutes`, 0 for never, with a round each `sleep` seconds.
     fn new(minutes: u64, sleep: u64) -> Self {
-        let rounds = (minutes * 60).checked_div(sleep).unwrap_or(minutes * 60).max(1);
+        let seconds = minutes.saturating_mul(60);
+        let rounds = seconds.checked_div(sleep).unwrap_or(seconds).max(1);
         Self {
-            every: (minutes > 0).then(|| Duration::from_secs(minutes * 60)),
+            every: (minutes > 0).then(|| Duration::from_secs(seconds)),
             at: Instant::now(),
             rounds: usize::try_from(rounds).unwrap_or(usize::MAX),
             per_round: 1,
@@ -918,6 +934,14 @@ mod tests {
         assert_eq!(Recheck::<i64>::new(60, 0).rounds, 3600);
         assert_eq!(Recheck::<i64>::new(1, 5).rounds, 12);
         assert!(!Recheck::<i64>::new(0, 1).is_due());
+    }
+
+    #[test]
+    fn a_look_every_so_many_minutes_that_they_overflow_comes_once_in_a_long_while() {
+        let look = Recheck::<i64>::new(u64::MAX, 1);
+
+        assert_eq!(look.every, Some(Duration::from_secs(u64::MAX)));
+        assert_eq!(look.rounds, usize::try_from(u64::MAX).unwrap_or(usize::MAX));
     }
 
     #[test]

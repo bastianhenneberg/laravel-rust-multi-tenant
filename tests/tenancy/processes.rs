@@ -1075,3 +1075,19 @@ async fn a_scheduler_without_a_timeout_runs_until_it_ends(app: Application) {
     acme.drop().await;
     central.drop().await;
 }
+
+#[laravel::test(app = common::with_processes)]
+async fn no_wait_after_a_failure_is_refused(app: Application) {
+    let central = Central::make(&app).await;
+
+    app.command("tenants:work --backoff 0 --stop-when-empty")
+        .await
+        .assert_exit_code(2)
+        .assert_error_output_contains("--backoff needs at least 1 second");
+    app.command("tenants:schedule --backoff 0 --once")
+        .await
+        .assert_exit_code(2)
+        .assert_error_output_contains("--backoff needs at least 1 second");
+
+    central.drop().await;
+}
