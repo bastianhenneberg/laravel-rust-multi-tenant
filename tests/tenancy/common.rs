@@ -1,5 +1,6 @@
 //! A small application with tenants, and tenants with databases of their own on the test's PostgreSQL server.
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -348,4 +349,38 @@ pub fn as_tenant_process(role: &str) -> ApplicationBuilder {
 /// [`as_tenant_process`] with the role it runs as.
 pub fn tenant_seven() -> Application {
     as_tenant_process("postgres").create()
+}
+
+/// A folder of one test's own, for the files it and the processes it starts share; it goes when the test ends, failed
+/// or not.
+pub struct Markers(tempfile::TempDir);
+
+/// The folders made by tests' applications, until their tests take them.
+static PREPARED: Mutex<Vec<(&'static str, tempfile::TempDir)>> = Mutex::new(Vec::new());
+
+impl Markers {
+    pub fn new() -> Self {
+        Self(tempfile::Builder::new().prefix("tenancy-test-").tempdir().unwrap())
+    }
+
+    /// The folder of the test `test`, made by its application, which the test takes with [`Markers::take`].
+    pub fn prepare(test: &'static str) -> PathBuf {
+        let markers = Self::new();
+        let path = markers.0.path().to_owned();
+        PREPARED.lock().unwrap().push((test, markers.0));
+        path
+    }
+
+    pub fn take(test: &str) -> Self {
+        let mut prepared = PREPARED.lock().unwrap();
+        let at = prepared
+            .iter()
+            .position(|(name, _)| *name == test)
+            .expect("the test's application prepared it");
+        Self(prepared.swap_remove(at).1)
+    }
+
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
 }

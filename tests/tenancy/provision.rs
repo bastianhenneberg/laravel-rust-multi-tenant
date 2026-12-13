@@ -8,7 +8,7 @@ use laravel::testing::prelude::*;
 
 use laravel_rust_tenants::{NewTenant, ProvisionTenant, Tenant, TenantDomain, TenantStatus, run};
 
-use crate::common::{self, PROVISIONER_PASSWORD};
+use crate::common::{self, Markers, PROVISIONER_PASSWORD};
 use crate::processes::Central;
 
 /// What the application sets up in a new tenant's process: notes who it ran as, for whom, and what it could see.
@@ -510,7 +510,8 @@ async fn provisioning_from_the_environment(app: Application) {
 #[laravel::test(app = common::create)]
 async fn a_tenants_process_never_sees_the_provisioning_connection(_app: Application) {
     let program = std::env::current_exe().unwrap();
-    let done = std::env::temp_dir().join(format!("tenancy-test-{}-provisioned", std::process::id()));
+    let markers = Markers::new();
+    let done = markers.file("provisioned");
 
     let result = Process::new([
         program.into_os_string(),
@@ -535,7 +536,6 @@ async fn a_tenants_process_never_sees_the_provisioning_connection(_app: Applicat
         Some("done"),
         "the provisioning ran"
     );
-    std::fs::remove_file(done).unwrap();
 }
 
 #[laravel::test(app = common::create)]
@@ -576,10 +576,6 @@ async fn a_tenant_still_being_made_is_neither_suspended_nor_activated(app: Appli
 
     assert_eq!(tenant("acme").await.status, TenantStatus::Provisioning);
     acme.drop().await;
-}
-
-fn marker(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("tenancy-test-{}-{name}", std::process::id()))
 }
 
 /// Waits up to `seconds` for `check`.
@@ -669,7 +665,7 @@ async fn a_caller_that_stops_waiting_doesnt_stop_the_making(app: Application) {
 }
 
 fn setup_that_fails_while_held() -> Application {
-    let held = marker("held").display().to_string();
+    let held = Markers::prepare("held").join("held").display().to_string();
     common::with_provisioning_through(&format!(
         r#"[ "$1" = tenant:setup ] && {{ : > '{held}'; sleep 3; exit 1; }}"#
     ))
@@ -678,7 +674,8 @@ fn setup_that_fails_while_held() -> Application {
 #[laravel::test(app = setup_that_fails_while_held)]
 async fn a_way_back_that_fails_keeps_the_row_until_it_is_discarded(app: Application) {
     let provisioning = Provisioning::make(&app).await;
-    let held = marker("held");
+    let markers = Markers::take("held");
+    let held = markers.file("held");
     let making = laravel::task::spawn(laravel_rust_tenants::create(NewTenant::new("acme", "Acme")));
     assert!(until(60, async || held.exists()).await, "the setup started");
     // A superuser's connection, which the provisioning role can't end, keeps the database from being dropped.
@@ -693,7 +690,6 @@ async fn a_way_back_that_fails_keeps_the_row_until_it_is_discarded(app: Applicat
     assert_eq!(status("acme").await, Some(TenantStatus::Provisioning));
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
     holding.disconnect();
-    std::fs::remove_file(held).unwrap();
     app.command("tenants:discard acme")
         .await
         .assert_successful()
@@ -768,7 +764,8 @@ async fn a_run_that_is_killed(_app: Application) {
 #[laravel::test(app = common::with_provisioning)]
 async fn a_killed_run_leaves_a_half_made_tenant_to_discard(app: Application) {
     let provisioning = Provisioning::make(&app).await;
-    let started = marker("killed-run");
+    let markers = Markers::new();
+    let started = markers.file("killed-run");
     let run = Process::new([
         std::env::current_exe().unwrap().into_os_string(),
         "--exact".into(),
@@ -789,7 +786,6 @@ async fn a_killed_run_leaves_a_half_made_tenant_to_discard(app: Application) {
         .await
         .unwrap();
     run.wait().await.unwrap();
-    std::fs::remove_file(&started).unwrap();
 
     assert_eq!(status("acme").await, Some(TenantStatus::Provisioning));
     let again = laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
