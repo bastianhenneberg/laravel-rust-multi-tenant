@@ -67,7 +67,7 @@ Das legt den Mandanten `acme` an, erreichbar unter `acme.<Host aus APP_URL>`, in
 5. der Einrichtungsbefehl der Anwendung, wenn sie einen nennt, im Prozess des Mandanten;
 6. der Status `active`.
 
-Scheitert ein Schritt, wird wieder gelöscht, was dieser Lauf angelegt hat, und die Meldung nennt den Schritt; was ein Lauf nicht angelegt hat, bleibt unberührt. Die Schritte laufen in einer eigenen Aufgabe: Ein Aufrufer, der nicht mehr wartet, etwa ein Job nach seiner Zeitgrenze, hält sie nicht auf halbem Weg an, und zwei Läufe für einen Mandanten überschneiden sich nie. Ein beendeter Prozess hält sie an: Sein Mandant bleibt auf `provisioning`, ein neues `tenants:create` für ihn sagt das, und `tenants:discard` löscht ihn. Der Slug ist ein DNS-Label aus 1 bis 30 Zeichen, a bis z, 0 bis 9 und `-`, und der Name der Datenbank muss in die 63 Byte von PostgreSQL passen; `www`, `admin`, `api`, die üblichen Labels für Mail- und Nameserver und das erste Label jedes zentralen Hosts sind vergeben. Slug, Datenbank und Rolle ändern sich nie; das erzwingt die Tabelle.
+Scheitert ein Schritt, wird wieder gelöscht, was dieser Lauf angelegt hat, und die Meldung nennt den Schritt; was ein Lauf nicht angelegt hat, bleibt unberührt. Die Schritte laufen in einer eigenen Aufgabe: Ein Aufrufer, der nicht mehr wartet, etwa ein Job nach seiner Zeitgrenze, hält sie nicht auf halbem Weg an, und zwei Läufe für einen Mandanten überschneiden sich nie. Ein beendeter Prozess hält sie an: Sein Mandant bleibt auf `provisioning`, ein neues `tenants:create` für ihn sagt das, und `tenants:discard` löscht ihn. Ein Lauf hält für seine Sperre eine Verbindung des zentralen Pools und braucht eine zweite; der Pool braucht also mindestens zwei (`DB_MAX_CONNECTIONS`). Der Slug ist ein DNS-Label aus 1 bis 30 Zeichen, a bis z, 0 bis 9 und `-`, und der Name der Datenbank muss in die 63 Byte von PostgreSQL passen; `www`, `admin`, `api`, die üblichen Labels für Mail- und Nameserver und das erste Label jedes zentralen Hosts sind vergeben. Slug, Datenbank und Rolle ändern sich nie; das erzwingt die Tabelle.
 
 Rollen und Datenbanken anzulegen braucht Rechte, die die Anwendung nicht haben darf, während sie Anfragen beantwortet. Sie kommen mit einer eigenen Verbindung, auf dem Server der zentralen Verbindung, die nur die Konsole und das zentrale `queue:work` bekommen:
 
@@ -76,7 +76,7 @@ CREATE ROLE tenancy_provisioner LOGIN CREATEDB CREATEROLE PASSWORD '...';
 ```
 
 ```sh
-TENANCY_PROVISION_DATABASE_URL=postgres://tenancy_provisioner:...@db.example.com/postgres
+TENANCY_PROVISION_DATABASE_URL=postgres://tenancy_provisioner:...@db.example.com/app
 ```
 
 Kein Superuser, aber verwahre ihre URL so geheim wie die eines Superusers: Ab PostgreSQL 16 behält eine Rolle mit `CREATEROLE` die `ADMIN OPTION` auf jede Rolle, die sie angelegt hat, und nur ein Superuser kann sie ihr nehmen. Die Provisionierungsrolle braucht sie, um wegzuräumen, was ein gescheiterter Lauf angelegt hat, und damit kann sie die Rolle jedes Mandanten wieder übernehmen oder ihr ein neues Passwort geben, also jede Mandanten-Datenbank öffnen. Sie gibt die Rolle eines Mandanten nach dem Anlegen seiner Datenbank wieder ab; das verhindert nur, dass sie eine aus Versehen öffnet. Der Prozess eines Mandanten bekommt die Variable nie.

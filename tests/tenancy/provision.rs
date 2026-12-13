@@ -805,3 +805,50 @@ async fn a_killed_run_leaves_a_half_made_tenant_to_discard(app: Application) {
     assert_eq!(status("acme").await, Some(TenantStatus::Active));
     provisioning.drop().await;
 }
+
+#[laravel::test(app = common::with_provisioning)]
+async fn a_run_that_finishes_while_discard_waits_for_the_lock_keeps_its_tenant(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
+        .await
+        .unwrap();
+    let key = format!("laravel-rust-tenants {}", provisioning.name("acme"));
+    let run = common::server(&provisioning.central.0);
+
+    // A run holds the lock, and finishes at a different moment of discard's each time: between its first look at the
+    // tenant and its taking of the lock is one of them.
+    for round in 0..200_u64 {
+        db::query!("UPDATE tenants SET status = 'provisioning' WHERE slug = 'acme'")
+            .update()
+            .await
+            .unwrap();
+        let mut held = run.begin().await.unwrap();
+        held.query(AssertSqlSafe(format!(
+            "SELECT pg_advisory_xact_lock(hashtextextended('{key}', 0))"
+        )))
+        .statement()
+        .await
+        .unwrap();
+        let discard = laravel::task::spawn(laravel_rust_tenants::discard("acme"));
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_micros((round % 40) * 100) {
+            std::hint::spin_loop();
+        }
+        held.query("UPDATE tenants SET status = 'active' WHERE slug = 'acme'")
+            .statement()
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+
+        let refused = discard.await.unwrap().unwrap_err().to_string();
+        assert!(
+            refused.contains("is being made right now") || refused.contains("isn't half made"),
+            "{refused}"
+        );
+    }
+
+    assert_eq!(status("acme").await, Some(TenantStatus::Active));
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
+    run.disconnect();
+    provisioning.drop().await;
+}

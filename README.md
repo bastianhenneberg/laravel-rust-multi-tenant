@@ -67,7 +67,7 @@ This makes the tenant `acme`, ready at `acme.<host of APP_URL>`, in order:
 5. the application's setup command, if it named one, in the tenant's process;
 6. the status `active`.
 
-When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is touched. The steps run in a task of their own, so a caller that stops waiting, as a job past its timeout, doesn't stop them halfway; two runs for one tenant never overlap. A process that is killed does stop them: its tenant stays `provisioning`, a new `tenants:create` for it says so, and `tenants:discard` removes it. The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and the database's name has to stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server labels and the first label of each central host are reserved. The slug, the database and the role never change, which the table enforces.
+When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is touched. The steps run in a task of their own, so a caller that stops waiting, as a job past its timeout, doesn't stop them halfway; two runs for one tenant never overlap. A process that is killed does stop them: its tenant stays `provisioning`, a new `tenants:create` for it says so, and `tenants:discard` removes it. A run holds a connection of the central pool for its lock and uses a second one, so the pool needs at least two (`DB_MAX_CONNECTIONS`). The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and the database's name has to stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server labels and the first label of each central host are reserved. The slug, the database and the role never change, which the table enforces.
 
 Making roles and databases takes rights the application must not have while it serves requests. They come with a connection of their own, on the central connection's server, which only the console and the central `queue:work` get:
 
@@ -76,7 +76,7 @@ CREATE ROLE tenancy_provisioner LOGIN CREATEDB CREATEROLE PASSWORD '...';
 ```
 
 ```sh
-TENANCY_PROVISION_DATABASE_URL=postgres://tenancy_provisioner:...@db.example.com/postgres
+TENANCY_PROVISION_DATABASE_URL=postgres://tenancy_provisioner:...@db.example.com/app
 ```
 
 No superuser, but keep its URL as secret as a superuser's: from PostgreSQL 16 on, a role with `CREATEROLE` keeps the `ADMIN OPTION` on every role it made, and only a superuser can take it away. The provisioning role needs it to remove what a failed run made, and it means the role can take any tenant's role on again, or give it a new password, and so open every tenant's database. It gives a tenant's role up after making its database, which only keeps it from opening one by accident. A tenant's process never gets the variable.
