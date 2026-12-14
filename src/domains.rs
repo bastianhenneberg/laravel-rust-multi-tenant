@@ -64,8 +64,8 @@ impl DomainChecks {
         self
     }
 
-    /// How long after it was added a domain not yet proven is checked by itself; 72 hours unless set. After that,
-    /// `tenants:domains:check --host` checks it.
+    /// How long after it was added a domain not yet proven is checked; 72 hours unless set. After that its claim is
+    /// dropped, and adding the domain again gives it a new token.
     #[must_use]
     pub const fn new_for(mut self, period: Duration) -> Self {
         self.new_for = period;
@@ -79,29 +79,44 @@ impl DomainChecks {
         self
     }
 
-    /// How long a proven domain's record may be gone before the domain no longer answers; 7 days unless set.
+    /// How long a proven domain's record may be gone before the domain no longer answers; 7 days unless set. A lapsed
+    /// domain is checked as often as a proven one and answers again when its record shows within as long again;
+    /// after that its claim is dropped.
     #[must_use]
     pub const fn lapse_after(mut self, period: Duration) -> Self {
         self.lapse_after = period;
         self
     }
 
-    /// The first value that makes no sense.
+    /// The first value that makes no sense: none may be shorter than a second, or longer than ten years, which the
+    /// database's intervals still hold.
     pub(crate) fn fault(self) -> Option<&'static str> {
         [
-            (self.new_every, "domain_checks: `new_every` needs at least a second"),
-            (self.new_for, "domain_checks: `new_for` needs at least a second"),
+            (
+                self.new_every,
+                "domain_checks: `new_every` needs at least a second and at most ten years",
+            ),
+            (
+                self.new_for,
+                "domain_checks: `new_for` needs at least a second and at most ten years",
+            ),
             (
                 self.recheck_every,
-                "domain_checks: `recheck_every` needs at least a second",
+                "domain_checks: `recheck_every` needs at least a second and at most ten years",
             ),
-            (self.lapse_after, "domain_checks: `lapse_after` needs at least a second"),
+            (
+                self.lapse_after,
+                "domain_checks: `lapse_after` needs at least a second and at most ten years",
+            ),
         ]
         .into_iter()
-        .find(|(value, _)| value.as_secs() == 0)
+        .find(|(value, _)| value.as_secs() == 0 || *value > AT_MOST)
         .map(|(_, fault)| fault)
     }
 }
+
+/// The longest any of the [`DomainChecks`] may be.
+const AT_MOST: Duration = Duration::from_hours(10 * 365 * 24);
 
 /// What a look at a domain's DNS found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +130,9 @@ pub enum Verification {
     /// The record was gone too long: the domain no longer answers, and if it was primary, the tenant's subdomain is
     /// again.
     Lapsed,
-    /// DNS gave no answer, as on a timeout; nothing changed.
+    /// Another tenant proved the host first: this tenant's claim is gone.
+    Taken,
+    /// Nothing changed: DNS gave no answer, as on a timeout, or the domain was removed meanwhile.
     Unknown(String),
 }
 
@@ -131,13 +148,15 @@ pub struct DomainLapsed {
 }
 
 impl Tenant {
-    /// Adds a domain of the customer's own, which answers once its DNS shows the token at [`TenantDomain::proof_name`].
-    /// A name outside ASCII is kept in Punycode.
+    /// Adds a claim to a domain of the customer's own, which answers once its DNS shows the token at
+    /// [`TenantDomain::proof_name`]. Several tenants may claim a host that no one proved yet, each with a token of its
+    /// own: the first to prove it gets it, and the other claims are dropped. A name outside ASCII is kept in Punycode.
     ///
     /// # Errors
     ///
-    /// `422` when the name is no host name, one of the application's own or under the tenants' subdomains, another
-    /// tenant has it, or the tenant is being made; `500` when the central database can't be written.
+    /// `422` when the name is no host name, one of the application's own or under the tenants' subdomains, a tenant
+    /// proved it already, this tenant claims it already, or the tenant is being made; `500` when the central database
+    /// can't be written.
     pub async fn add_domain(&self, name: &str) -> laravel::Result<TenantDomain> {
         if self.status == TenantStatus::Provisioning {
             return Err(laravel::abort_with(
@@ -149,6 +168,12 @@ impl Tenant {
         let host = host_name(name).map_err(|fault| laravel::abort_with(422, format!("`{name}` {fault}")))?;
         if let Some(fault) = not_for_customers(&host, &settings) {
             return Err(laravel::abort_with(422, format!("`{host}` {fault}")));
+        }
+        if TenantDomain::find_by_host(&host).await?.is_some() {
+            return Err(laravel::abort_with(
+                422,
+                format!("`{host}` belongs to a tenant already"),
+            ));
         }
         let token = laravel::str::random(32);
         let tenant_id = self.id;
@@ -169,22 +194,58 @@ impl Tenant {
         match added {
             Err(error) if db::is_unique_violation(&error) => Err(laravel::abort_with(
                 422,
-                format!("`{host}` belongs to a tenant already"),
+                format!("tenant `{}` claims `{host}` already", self.slug),
             )),
             added => added,
         }
     }
+
+    /// The tenant's row for `host`: its subdomain, or a domain of the customer's own, proven or not.
+    ///
+    /// # Errors
+    ///
+    /// When the central database can't be read.
+    pub async fn domain(&self, host: &str) -> laravel::Result<Option<TenantDomain>> {
+        let (id, host) = (self.id, host_name(host).unwrap_or_else(|_| host.to_ascii_lowercase()));
+        central(async move {
+            TenantDomain::query()
+                .filter(TenantDomain::tenant_id.eq(id) & TenantDomain::host.eq(host))
+                .first()
+                .await
+        })
+        .await
+    }
 }
 
 impl TenantDomain {
-    /// The domain with this host, from the central database.
+    /// The domain that answers at this host: the proven one, of whichever tenant. Claims not yet proven aren't found
+    /// here, as several tenants may have one; [`Tenant::domain`] finds a tenant's own.
     ///
     /// # Errors
     ///
     /// When the central database can't be read.
     pub async fn find_by_host(host: &str) -> laravel::Result<Option<Self>> {
         let host = host_name(host).unwrap_or_else(|_| host.to_ascii_lowercase());
-        central(async move { Self::query().filter(Self::host.eq(host)).first().await }).await
+        central(async move {
+            Self::query()
+                .filter(Self::host.eq(host) & !Self::verified_at.is_null())
+                .first()
+                .await
+        })
+        .await
+    }
+
+    /// Every tenant's row for this host: the proven one, or the claims not yet proven.
+    pub(crate) async fn all_at(host: &str) -> laravel::Result<Vec<Self>> {
+        let host = host_name(host).unwrap_or_else(|_| host.to_ascii_lowercase());
+        central(async move {
+            Self::query()
+                .filter(Self::host.eq(host))
+                .order_by(Self::id.asc())
+                .get()
+                .await
+        })
+        .await
     }
 
     /// Where its TXT record goes: `_tenancy.<host>`.
@@ -215,34 +276,47 @@ impl TenantDomain {
     ///
     /// # Errors
     ///
-    /// `404` when the domain is gone; `422` when it isn't proven; `500` when the central database can't be written.
+    /// `404` when the domain is gone; `422` when it isn't proven; `409` when another change to the tenant's primary
+    /// host came at the same moment; `500` when the central database can't be written.
     pub async fn make_primary(&self) -> laravel::Result<()> {
         let (id, tenant_id, host) = (self.id, self.tenant_id, self.host.clone());
-        central(async move {
-            db::transaction(async |_| {
-                let proven =
-                    db::query!("SELECT verified_at IS NOT NULL FROM tenant_domains WHERE id = {id} FOR UPDATE")
-                        .scalar::<bool>()
-                        .await?;
-                match proven {
-                    None => return Err(laravel::abort_with(404, format!("`{host}` is no tenant's domain"))),
-                    Some(false) => return Err(laravel::abort_with(422, format!("`{host}` isn't proven yet"))),
-                    Some(true) => {}
-                }
-                db::query!(
-                    "UPDATE tenant_domains SET is_primary = false, updated_at = now() \
-                     WHERE tenant_id = {tenant_id} AND is_primary AND id <> {id}"
-                )
-                .update()
-                .await?;
-                db::query!("UPDATE tenant_domains SET is_primary = true, updated_at = now() WHERE id = {id}")
+        let made = central({
+            let host = host.clone();
+            async move {
+                db::transaction(async |_| {
+                    let proven =
+                        db::query!("SELECT verified_at IS NOT NULL FROM tenant_domains WHERE id = {id} FOR UPDATE")
+                            .scalar::<bool>()
+                            .await?;
+                    match proven {
+                        None => return Err(laravel::abort_with(404, format!("`{host}` is no tenant's domain"))),
+                        Some(false) => return Err(laravel::abort_with(422, format!("`{host}` isn't proven yet"))),
+                        Some(true) => {}
+                    }
+                    db::query!(
+                        "UPDATE tenant_domains SET is_primary = false, updated_at = now() \
+                         WHERE tenant_id = {tenant_id} AND is_primary AND id <> {id}"
+                    )
                     .update()
                     .await?;
-                Ok(())
-            })
-            .await
+                    db::query!("UPDATE tenant_domains SET is_primary = true, updated_at = now() WHERE id = {id}")
+                        .update()
+                        .await?;
+                    Ok(())
+                })
+                .await
+            }
         })
-        .await
+        .await;
+        match made {
+            // The table allows one primary host per tenant; a lapse that hands it back to the subdomain at this moment
+            // wins, and this change is the one to make again.
+            Err(error) if db::is_unique_violation(&error) => Err(laravel::abort_with(
+                409,
+                format!("the primary host of `{host}`'s tenant changed at the same moment: try again"),
+            )),
+            made => made,
+        }
     }
 
     /// Removes a domain of the customer's own that isn't primary.
@@ -253,9 +327,10 @@ impl TenantDomain {
     /// database can't be written.
     pub async fn remove(&self) -> laravel::Result<()> {
         let (id, host) = (self.id, self.host.clone());
+        let custom = DomainKind::Custom.name();
         central(async move {
             let removed =
-                db::query!("DELETE FROM tenant_domains WHERE id = {id} AND kind = 'custom' AND NOT is_primary")
+                db::query!("DELETE FROM tenant_domains WHERE id = {id} AND kind = {custom} AND NOT is_primary")
                     .delete()
                     .await?;
             if removed > 0 {
@@ -273,32 +348,71 @@ impl TenantDomain {
     }
 }
 
-/// The checks `tenants:domains:check` makes in one run: each domain due, a few at a time, with one resolver that
-/// remembers nothing past the run.
-pub(crate) async fn check_due(settings: &Settings) -> laravel::Result<Vec<(TenantDomain, Verification)>> {
+/// What one run of `tenants:domains:check` did.
+#[derive(Debug)]
+pub(crate) struct Run {
+    /// How many claims it dropped: never proven within [`DomainChecks::new_for`], or lapsed and not shown again within
+    /// [`DomainChecks::lapse_after`].
+    pub(crate) dropped: u64,
+    /// Each domain it checked, and what it found.
+    pub(crate) checked: Vec<(TenantDomain, Verification)>,
+}
+
+/// The most domains one run checks; the rest are due in the next.
+const CHECKS_PER_RUN: u64 = 1000;
+
+/// One run of `tenants:domains:check`: drops the claims whose time is up, then checks the domains due, a few at a time,
+/// with one resolver that remembers nothing past the run.
+///
+/// | Domain | Checked | Dropped |
+/// | --- | --- | --- |
+/// | claimed, never proven | every `new_every` | `new_for` after it was added |
+/// | proven | every `recheck_every` | – |
+/// | lapsed (proven once, record gone) | every `recheck_every` | `lapse_after` after it lapsed |
+pub(crate) async fn check_due(settings: &Settings) -> laravel::Result<Run> {
     let checks = settings.domain_checks;
     let now = Timestamp::now();
     let new_since = now.saturating_sub(checks.new_for)?;
     let new_before = now.saturating_sub(checks.new_every)?;
     let proven_before = now.saturating_sub(checks.recheck_every)?;
+    // A lapsed domain went missing `lapse_after` before it lapsed, and gets `lapse_after` again to come back.
+    let lapsed_since = now
+        .saturating_sub(checks.lapse_after)?
+        .saturating_sub(checks.lapse_after)?;
+    let custom = DomainKind::Custom.name();
+    let dropped = central(async move {
+        db::query!(
+            "DELETE FROM tenant_domains WHERE kind = {custom} AND verified_at IS NULL AND ( \
+             (missing_since IS NULL AND created_at <= {new_since}) \
+             OR (missing_since IS NOT NULL AND missing_since <= {lapsed_since}))"
+        )
+        .delete()
+        .await
+    })
+    .await?;
     let due = central(async move {
         TenantDomain::query()
             .filter(TenantDomain::kind.eq(DomainKind::Custom))
             .has_where(TenantDomain::tenant, !Tenant::status.eq(TenantStatus::Provisioning))
             .filter(
                 (TenantDomain::verified_at.is_null()
+                    & TenantDomain::missing_since.is_null()
                     & TenantDomain::created_at.gt(new_since)
                     & (TenantDomain::last_checked_at.is_null() | TenantDomain::last_checked_at.lt(new_before)))
-                    | (!TenantDomain::verified_at.is_null()
+                    | ((!TenantDomain::verified_at.is_null() | !TenantDomain::missing_since.is_null())
                         & (TenantDomain::last_checked_at.is_null() | TenantDomain::last_checked_at.lt(proven_before))),
             )
-            .order_by(TenantDomain::last_checked_at.asc())
+            // A domain checked drops out of the due ones, so the oldest first leave none waiting for good.
             .order_by(TenantDomain::id.asc())
+            .limit(CHECKS_PER_RUN)
             .get()
             .await
     })
     .await?;
-    check_all(due, settings).await
+    Ok(Run {
+        dropped,
+        checked: check_all(due, settings).await?,
+    })
 }
 
 /// Checks `domains`, at most 8 at a time.
@@ -327,25 +441,62 @@ async fn check(
             domain.host
         )));
     };
-    let shown = match shows(resolver, &domain.proof_name(), &token).await {
-        Ok(shown) => shown,
-        Err(reason) => return Ok(Verification::Unknown(reason)),
-    };
-    let id = domain.id;
-    if shown {
-        central(async move {
-            db::query!(
-                "UPDATE tenant_domains SET verified_at = coalesce(verified_at, now()), missing_since = NULL, \
-                 last_checked_at = now(), updated_at = now() WHERE id = {id} AND verification_token = {token}"
-            )
-            .update()
-            .await
-        })
-        .await?;
-        return Ok(Verification::Verified);
+    match shows(resolver, &domain.proof_name(), &token).await {
+        Ok(true) => prove(domain, token).await,
+        Ok(false) => miss(domain, lapse_after).await,
+        Err(reason) => Ok(Verification::Unknown(reason)),
     }
+}
+
+/// The record shows the token: the domain answers from now on, and the other tenants' claims to its host are dropped.
+/// When another tenant proved it first, this claim is dropped instead.
+async fn prove(domain: &TenantDomain, token: String) -> laravel::Result<Verification> {
+    let (id, host) = (domain.id, domain.host.clone());
+    let proven = central({
+        let host = host.clone();
+        async move {
+            db::transaction(async |_| {
+                let proven = db::query!(
+                    "UPDATE tenant_domains SET verified_at = coalesce(verified_at, now()), missing_since = NULL, \
+                     last_checked_at = now(), updated_at = now() WHERE id = {id} AND verification_token = {token}"
+                )
+                .update()
+                .await?;
+                if proven > 0 {
+                    db::query!("DELETE FROM tenant_domains WHERE host = {host} AND id <> {id} AND verified_at IS NULL")
+                        .delete()
+                        .await?;
+                }
+                Ok(proven > 0)
+            })
+            .await
+        }
+    })
+    .await;
+    match proven {
+        Ok(true) => Ok(Verification::Verified),
+        // Each tenant's claim has a token of its own, so two tenants can show theirs at once; the table lets one host be
+        // proven once, and the one that got there first keeps it.
+        Err(error) if db::is_unique_violation(&error) => {
+            central(async move {
+                db::query!("DELETE FROM tenant_domains WHERE id = {id} AND verified_at IS NULL")
+                    .delete()
+                    .await
+            })
+            .await?;
+            Ok(Verification::Taken)
+        }
+        Err(error) => Err(error),
+        Ok(false) if TenantDomain::find_by_host(&host).await?.is_some() => Ok(Verification::Taken),
+        Ok(false) => Ok(Verification::Unknown(format!("`{host}` was removed meanwhile"))),
+    }
+}
+
+/// The record doesn't show the token. A proven domain notes since when; after `lapse_after` it lapses.
+async fn miss(domain: &TenantDomain, lapse_after: Duration) -> laravel::Result<Verification> {
+    let id = domain.id;
     let lapse_seconds = i64::try_from(lapse_after.as_secs()).unwrap_or(i64::MAX);
-    let lapsed = central(async move {
+    let due = central(async move {
         db::transaction(async |_| {
             let proven = db::query!("SELECT verified_at IS NOT NULL FROM tenant_domains WHERE id = {id} FOR UPDATE")
                 .scalar::<bool>()
@@ -354,7 +505,7 @@ async fn check(
                 db::query!("UPDATE tenant_domains SET last_checked_at = now() WHERE id = {id}")
                     .update()
                     .await?;
-                return Ok(None);
+                return Ok(false);
             }
             let due = db::query!(
                 "UPDATE tenant_domains SET missing_since = coalesce(missing_since, now()), last_checked_at = now() \
@@ -363,33 +514,15 @@ async fn check(
             )
             .scalar::<bool>()
             .await?;
-            if due != Some(true) {
-                return Ok(None);
-            }
-            let was_primary = db::query!("SELECT is_primary FROM tenant_domains WHERE id = {id}")
-                .scalar::<bool>()
-                .await?
-                == Some(true);
-            db::query!(
-                "UPDATE tenant_domains SET verified_at = NULL, missing_since = NULL, is_primary = false, \
-                 updated_at = now() WHERE id = {id}"
-            )
-            .update()
-            .await?;
-            if was_primary {
-                db::query!(
-                    "UPDATE tenant_domains SET is_primary = true, updated_at = now() \
-                     WHERE tenant_id = (SELECT tenant_id FROM tenant_domains WHERE id = {id}) AND kind = 'subdomain'"
-                )
-                .update()
-                .await?;
-            }
-            Ok(Some(was_primary))
+            Ok(due == Some(true))
         })
         .await
     })
     .await?;
-    let Some(was_primary) = lapsed else {
+    if !due {
+        return Ok(Verification::Missing);
+    }
+    let Some(was_primary) = lapse(id).await? else {
         return Ok(Verification::Missing);
     };
     laravel::report(laravel::Error::msg(format!(
@@ -408,21 +541,59 @@ async fn check(
     Ok(Verification::Lapsed)
 }
 
+/// The domain no longer answers, and its tenant's subdomain is primary again if it was. `missing_since` stays: the
+/// claim is dropped `lapse_after` after it lapsed, unless its record shows again. Whether it was primary, or `None`
+/// when another check lapsed it first.
+async fn lapse(id: i64) -> laravel::Result<Option<bool>> {
+    let subdomain = DomainKind::Subdomain.name();
+    central(async move {
+        db::transaction(async |_| {
+            let was_primary = db::query!(
+                "SELECT is_primary FROM tenant_domains WHERE id = {id} AND verified_at IS NOT NULL FOR UPDATE"
+            )
+            .scalar::<bool>()
+            .await?;
+            let Some(was_primary) = was_primary else {
+                return Ok(None);
+            };
+            db::query!(
+                "UPDATE tenant_domains SET verified_at = NULL, is_primary = false, updated_at = now() WHERE id = {id}"
+            )
+            .update()
+            .await?;
+            if was_primary {
+                db::query!(
+                    "UPDATE tenant_domains SET is_primary = true, updated_at = now() \
+                     WHERE tenant_id = (SELECT tenant_id FROM tenant_domains WHERE id = {id}) AND kind = {subdomain}"
+                )
+                .update()
+                .await?;
+            }
+            Ok(Some(was_primary))
+        })
+        .await
+    })
+    .await
+}
+
 /// Whether a TXT record at `name` shows `token`; `Err` when DNS gave no answer. A name that doesn't exist, or has no
-/// TXT record, shows nothing.
+/// TXT record, shows nothing. The resolver keeps only the records of `name` and of the names its CNAME records lead to,
+/// so a record a server's answer carries for another name proves nothing. DNSSEC isn't checked; the system's resolver
+/// is trusted.
 async fn shows(resolver: &TokioResolver, name: &str, token: &str) -> Result<bool, String> {
-    match resolver.txt_lookup(format!("{name}.")).await {
-        Ok(lookup) => Ok(lookup.answers().iter().any(|record| match &record.data {
-            RData::TXT(txt) => txt
-                .txt_data
-                .iter()
-                .flat_map(|part| part.iter().copied())
-                .eq(token.bytes()),
-            _ => false,
-        })),
-        Err(error) if error.is_no_records_found() || error.is_nx_domain() => Ok(false),
-        Err(error) => Err(format!("DNS gave no answer for `{name}`: {error}")),
-    }
+    let lookup = match resolver.txt_lookup(format!("{name}.")).await {
+        Ok(lookup) => lookup,
+        Err(error) if error.is_no_records_found() || error.is_nx_domain() => return Ok(false),
+        Err(error) => return Err(format!("DNS gave no answer for `{name}`: {error}")),
+    };
+    Ok(lookup.answers().iter().any(|record| match &record.data {
+        RData::TXT(txt) => txt
+            .txt_data
+            .iter()
+            .flat_map(|part| part.iter().copied())
+            .eq(token.bytes()),
+        _ => false,
+    }))
 }
 
 /// A resolver for one run: the system's servers, or `nameservers` when set.
@@ -521,12 +692,14 @@ mod tests {
     #[test]
     fn the_applications_hosts_and_the_tenants_subdomains_are_no_customers() {
         let settings = Settings {
-            central_hosts: vec!["app.example.com".to_owned()],
+            central_hosts: vec!["app.example.com".to_owned(), "admin.betreiber.org".to_owned()],
             subdomain_base: Some("example.com".to_owned()),
             ..Settings::default()
         };
 
         assert!(not_for_customers("app.example.com", &settings).is_some());
+        assert!(not_for_customers("admin.betreiber.org", &settings).is_some());
+        assert_eq!(not_for_customers("shop.betreiber.org", &settings), None);
         assert!(not_for_customers("example.com", &settings).is_some());
         assert!(not_for_customers("shop.acme.example.com", &settings).is_some());
         assert_eq!(not_for_customers("myexample.com", &settings), None);
@@ -534,8 +707,16 @@ mod tests {
     }
 
     #[test]
-    fn a_check_needs_some_time_between() {
+    fn a_check_needs_some_time_between_and_not_forever() {
         assert_eq!(DomainChecks::new().fault(), None);
+        assert_eq!(DomainChecks::new().lapse_after(AT_MOST).fault(), None);
         assert!(DomainChecks::new().lapse_after(Duration::ZERO).fault().is_some());
+        assert!(DomainChecks::new().lapse_after(Duration::MAX).fault().is_some());
+        assert!(
+            DomainChecks::new()
+                .new_for(AT_MOST + Duration::from_secs(1))
+                .fault()
+                .is_some()
+        );
     }
 }

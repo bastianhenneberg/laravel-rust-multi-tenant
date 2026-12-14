@@ -31,12 +31,15 @@ All notable changes to this crate are documented here. The format follows
   it halfway; `ProvisionTenant` waits up to 30 minutes. Two runs for one tenant never overlap.
 - `create` refuses while the central database, `postgres` or `template1` is open to every role, which a tenant's
   role could then open too.
-- A customer's own domain: `Tenant::add_domain`, `TenantDomain::verify`, `make_primary`, `remove`, `find_by_host` and
-  `proof_name`, and the commands `tenants:domains`, `tenants:domains:add`, `tenants:domains:primary` and
+- A customer's own domain: `Tenant::add_domain`, `Tenant::domain`, `TenantDomain::verify`, `make_primary`, `remove`,
+  `find_by_host` and `proof_name`, and the commands `tenants:domains`, `tenants:domains:add`, `tenants:domains:primary` and
   `tenants:domains:remove`. A domain answers once a TXT record at `_tenancy.<host>` shows its token; a name outside
-  ASCII is kept in Punycode. One primary host per tenant, which the table enforces.
-- `tenants:domains:check`: new domains every 10 minutes for 72 hours, proven ones daily; one whose record is gone for 7
-  days no longer answers, its tenant's subdomain becomes primary again if it was, and `DomainLapsed` is dispatched. A
+  ASCII is kept in Punycode. Until proven, a domain is a claim: several tenants may claim one host, the first to prove
+  it gets it and the other claims are dropped (`Verification::Taken`), so a claim no one proves blocks no one. Only
+  records of `_tenancy.<host>` or of its CNAME's target count. One proven row per host and one primary host per
+  tenant, which the table enforces.
+- `tenants:domains:check`: claims every 10 minutes, dropped after 72 hours unproven; proven and lapsed ones daily, at
+  most 1000 a run; one whose record is gone for 7 days no longer answers, is dropped after 7 more without its record, its tenant's subdomain becomes primary again if it was, and `DomainLapsed` is dispatched. A
   name server that gives no answer changes nothing. `DomainChecks`, `TenancyServiceProvider::domain_checks` and
   `nameservers`.
 - A tenant's other hosts answer `308` to its primary host, with the same path and query.

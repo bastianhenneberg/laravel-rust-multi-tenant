@@ -65,9 +65,9 @@ pub fn behind_web_server() -> Application {
         .create()
 }
 
-/// The application whose `tls-ask` answers two questions a second.
+/// The application whose `tls-ask` answers one question a second.
 pub fn with_few_tls_asks() -> Application {
-    configure_with(|| TenancyServiceProvider::new().tls_asks_per_second(2))
+    configure_with(|| TenancyServiceProvider::new().tls_asks_per_second(1))
         .refresh_database()
         .create()
 }

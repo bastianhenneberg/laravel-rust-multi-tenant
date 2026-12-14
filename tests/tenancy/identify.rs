@@ -200,11 +200,11 @@ async fn only_the_web_server_itself_may_ask(app: Application) {
 
 #[laravel::test(app = common::with_few_tls_asks)]
 async fn the_web_servers_questions_are_limited(app: Application) {
+    // One ask a second: the second comes back within that second even on a busy machine.
     let answers = [
         common::tls_asked(&app, "evil-1.test").await,
         common::tls_asked(&app, "evil-2.test").await,
-        common::tls_asked(&app, "evil-3.test").await,
     ];
 
-    assert_eq!(answers, [404, 404, 429]);
+    assert_eq!(answers, [404, 429]);
 }

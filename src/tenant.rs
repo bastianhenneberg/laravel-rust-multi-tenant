@@ -106,6 +106,16 @@ pub enum DomainKind {
     Custom,
 }
 
+impl DomainKind {
+    /// Its name, as the `kind` column stores it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Subdomain => "subdomain",
+            Self::Custom => "custom",
+        }
+    }
+}
+
 impl Tenant {
     /// The tenant that answers at `host`: one of its verified hosts, whatever its status. One query.
     ///
@@ -126,6 +136,7 @@ impl Tenant {
                     Self::domains,
                     TenantDomain::host.eq(host) & !TenantDomain::verified_at.is_null(),
                 )
+                // No aggregate at heart: a tenant has one primary host at most, so the largest of them is that one.
                 .with_max(
                     Self::domains.query(|domains| {
                         domains.filter(TenantDomain::is_primary.eq(true) & !TenantDomain::verified_at.is_null())

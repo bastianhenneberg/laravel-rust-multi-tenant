@@ -110,7 +110,9 @@ Der Einrichtungsbefehl gehört der Anwendung: Im Prozess des Mandanten kann er d
 laravel tenants:domains:add acme shop.acme.example
 ```
 
-Die Domain antwortet erst, wenn ihr DNS zeigt, dass sie dem Kunden gehört: Der Befehl gibt einen TXT-Eintrag aus, `_tenancy.shop.acme.example` mit einem Token aus 32 Zufallszeichen, der neben den CNAME- oder A-Eintrag auf die Anwendung kommt. Bis der Eintrag zu sehen ist, antwortet der Host mit `404`, und der Webserver bekommt kein Zertifikat für ihn. Ein Name außerhalb von ASCII wird in Punycode gespeichert; abgelehnt werden eine IP-Adresse, ein Name mit Port, ein Host der Anwendung selbst, ein Name unter den Subdomains der Mandanten und ein Host, den schon ein Mandant hat.
+Die Domain antwortet erst, wenn ihr DNS zeigt, dass sie dem Kunden gehört: Der Befehl gibt einen TXT-Eintrag aus, `_tenancy.shop.acme.example` mit einem Token aus 32 Zufallszeichen, der neben den CNAME- oder A-Eintrag auf die Anwendung kommt. Bis der Eintrag zu sehen ist, antwortet der Host mit `404`, und der Webserver bekommt kein Zertifikat für ihn. Ein Name außerhalb von ASCII wird in Punycode gespeichert; abgelehnt werden eine IP-Adresse, ein Name mit Port, ein Host der Anwendung selbst, ein Name unter den Subdomains der Mandanten und ein Host, den schon ein Mandant nachgewiesen hat.
+
+Bis zum Nachweis ist eine hinzugefügte Domain nur ein Anspruch. Mehrere Mandanten dürfen denselben Host beanspruchen, jeder mit eigenem Token; ein Anspruch, den niemand nachweist, sperrt also niemanden aus: Der erste Mandant, dessen Eintrag zu sehen ist, bekommt den Host, und die übrigen Ansprüche darauf fallen weg. Ein nie nachgewiesener Anspruch fällt nach 72 Stunden weg; wird die Domain erneut hinzugefügt, bekommt sie ein neues Token. Es zählen nur TXT-Einträge von `_tenancy.<host>` oder des Namens, auf den sein CNAME führt; DNSSEC wird nicht geprüft, dem Resolver des Systems wird vertraut.
 
 `tenants:domains:check` sieht im DNS der fälligen Domains nach. Planen Sie ihn zentral alle paar Minuten, neben den eigenen Aufgaben der Anwendung:
 
@@ -118,20 +120,21 @@ Die Domain antwortet erst, wenn ihr DNS zeigt, dass sie dem Kunden gehört: Der 
 schedule.command("tenants:domains:check").every_ten_minutes().without_overlapping();
 ```
 
-| Domain | Geprüft |
-| --- | --- |
-| hinzugefügt, noch nicht nachgewiesen | alle 10 Minuten, 72 Stunden lang; danach nur mit `--host`, etwa wenn der Kunde spät dran war |
-| nachgewiesen | einmal am Tag erneut |
-| nachgewiesen, Eintrag fehlt | antwortet noch 7 Tage; danach nicht mehr, und war sie primär, ist es wieder die Subdomain des Mandanten |
+| Domain | Geprüft | Dann |
+| --- | --- | --- |
+| beansprucht, noch nicht nachgewiesen | alle 10 Minuten | fällt nach 72 Stunden weg |
+| nachgewiesen | einmal am Tag erneut | – |
+| nachgewiesen, Eintrag fehlt | einmal am Tag erneut | antwortet noch 7 Tage; danach nicht mehr, und war sie primär, ist es wieder die Subdomain des Mandanten |
+| ausgesetzt | einmal am Tag erneut | antwortet wieder, wenn ihr Eintrag binnen weiterer 7 Tage zu sehen ist; danach fällt sie weg |
 
-Eine ausgesetzte Domain wird an die Fehlerbehandlung der Anwendung gemeldet, und mit dem Ereignis `DomainLapsed` kann die Anwendung den Mandanten benachrichtigen. Zeigt sich ihr Eintrag wieder, antwortet die Domain wieder, wird aber nicht von selbst wieder primär. Ein Nameserver, der keine Antwort gibt (Zeitüberschreitung, `SERVFAIL`), ändert nichts; ein DNS-Ausfall nimmt also nie eine Domain weg. Die Prüfungen fragen die Nameserver des Systems, höchstens 8 zugleich, und merken sich nichts von einem Lauf zum nächsten. Den Rhythmus legt der Provider fest:
+Eine ausgesetzte Domain wird an die Fehlerbehandlung der Anwendung gemeldet, und mit dem Ereignis `DomainLapsed` kann die Anwendung den Mandanten benachrichtigen. Zeigt sich ihr Eintrag binnen 7 Tagen wieder, antwortet die Domain wieder, wird aber nicht von selbst wieder primär. Ein Nameserver, der keine Antwort gibt (Zeitüberschreitung, `SERVFAIL`), ändert nichts; ein DNS-Ausfall nimmt also nie eine Domain weg. Die Prüfungen fragen die Nameserver des Systems, höchstens 8 zugleich, und merken sich nichts von einem Lauf zum nächsten. Den Rhythmus legt der Provider fest:
 
 ```rust,ignore
 TenancyServiceProvider::new()
     .domain_checks(
         DomainChecks::new()
             .new_every(Duration::from_mins(10))       // eine neue Domain, bis ihr Eintrag zu sehen ist
-            .new_for(Duration::from_hours(72))        // wie lange eine neue Domain geprüft wird
+            .new_for(Duration::from_hours(72))        // wie lange ein Anspruch auf seinen Nachweis warten darf
             .recheck_every(Duration::from_hours(24))  // eine nachgewiesene
             .lapse_after(Duration::from_hours(7 * 24)),
     )
@@ -145,8 +148,8 @@ Ein Mandant antwortet an einem primären Host: Eine Anfrage an jeden anderen Hos
 | `tenants:domains <slug>` | Die Hosts des Mandanten: welcher primär ist, ob jeder antwortet, und der TXT-Eintrag, den jede Kundendomain braucht |
 | `tenants:domains:add <slug> <host>` | Fügt eine Kundendomain hinzu und gibt ihren TXT-Eintrag aus |
 | `tenants:domains:primary <host>` | Macht eine nachgewiesene Domain zum primären Host |
-| `tenants:domains:remove <host>` | Entfernt eine Kundendomain, die nicht primär ist |
-| `tenants:domains:check [--host <host>]` | Prüft die fälligen Domains, oder jetzt diese eine |
+| `tenants:domains:remove <host> [--tenant <slug>]` | Entfernt eine Kundendomain, die nicht primär ist; `--tenant` sagt, wessen Anspruch, wenn mehrere Mandanten sie beanspruchen |
+| `tenants:domains:check [--host <host>]` | Lässt die Ansprüche fallen, deren Zeit um ist, und prüft die fälligen Domains, oder jetzt jeden Anspruch auf diese eine |
 
 ### Zertifikate auf Abruf
 

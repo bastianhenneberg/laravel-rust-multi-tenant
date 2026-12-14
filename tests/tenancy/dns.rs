@@ -6,14 +6,20 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Mutex, Once, OnceLock};
 
 use hickory_resolver::proto::op::{Message, MessageType, OpCode, ResponseCode};
-use hickory_resolver::proto::rr::rdata::TXT;
-use hickory_resolver::proto::rr::{RData, Record, RecordType};
+use hickory_resolver::proto::rr::rdata::{CNAME, TXT};
+use hickory_resolver::proto::rr::{Name, RData, Record, RecordType};
 
 /// What the server answers for a name.
 #[derive(Debug, Clone)]
 enum Answer {
     /// These TXT records, each in pieces as DNS splits long ones.
     Txt(Vec<Vec<String>>),
+    /// A TXT record of `owner`, another name than the one asked for, after a CNAME to it when `through`.
+    Elsewhere {
+        owner: String,
+        value: String,
+        through: bool,
+    },
     /// `SERVFAIL`, as a name server that is down answers.
     Fail,
 }
@@ -57,6 +63,31 @@ impl Dns {
             .map(|pieces| pieces.iter().map(|&piece| piece.to_owned()).collect())
             .collect();
         self.set(name, Answer::Txt(records));
+    }
+
+    /// Answers `name` with a CNAME to `target` and the TXT record of `target`, as a domain whose proof another zone
+    /// keeps.
+    pub fn show_through(&self, name: &str, target: &str, value: &str) {
+        self.set(
+            name,
+            Answer::Elsewhere {
+                owner: target.to_owned(),
+                value: value.to_owned(),
+                through: true,
+            },
+        );
+    }
+
+    /// Answers `name` with a TXT record of `owner` alone, which a server's answer may carry and which proves nothing.
+    pub fn show_under(&self, name: &str, owner: &str, value: &str) {
+        self.set(
+            name,
+            Answer::Elsewhere {
+                owner: owner.to_owned(),
+                value: value.to_owned(),
+                through: false,
+            },
+        );
     }
 
     /// Answers `name` with `NXDOMAIN`, as for a record that was deleted.
@@ -117,7 +148,20 @@ fn reply(question: &Message, dns: &Dns) -> Message {
                 ));
             }
         }
-        Some(Answer::Txt(_)) => {}
+        Some(Answer::Elsewhere { owner, value, through }) if query.query_type() == RecordType::TXT => {
+            let owner = Name::from_ascii(format!("{owner}.")).unwrap();
+            if through {
+                reply
+                    .answers
+                    .push(Record::from_rdata(name.clone(), 60, RData::CNAME(CNAME(owner.clone()))));
+            }
+            reply.answers.push(Record::from_rdata(
+                owner,
+                60,
+                RData::TXT(TXT::try_new([value.into_bytes()].into_iter()).unwrap()),
+            ));
+        }
+        Some(Answer::Txt(_) | Answer::Elsewhere { .. }) => {}
         None => reply.metadata.response_code = ResponseCode::NXDomain,
     }
     reply

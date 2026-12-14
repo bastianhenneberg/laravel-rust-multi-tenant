@@ -110,7 +110,9 @@ The setup command is the application's: in the tenant's process it can make the 
 laravel tenants:domains:add acme shop.acme.example
 ```
 
-The domain answers only once its DNS proves it is the customer's: the command prints a TXT record, `_tenancy.shop.acme.example` with a token of 32 random characters, to create next to the CNAME or A record that points at the application. Until the record shows, the host answers `404`, and the web server gets no certificate for it. A name outside ASCII is kept in Punycode; an IP address, a name with a port, one of the application's own hosts, a name under the tenants' subdomains and a host another tenant has are refused.
+The domain answers only once its DNS proves it is the customer's: the command prints a TXT record, `_tenancy.shop.acme.example` with a token of 32 random characters, to create next to the CNAME or A record that points at the application. Until the record shows, the host answers `404`, and the web server gets no certificate for it. A name outside ASCII is kept in Punycode; an IP address, a name with a port, one of the application's own hosts, a name under the tenants' subdomains and a host a tenant proved already are refused.
+
+Until it is proven, adding a domain is only a claim. Several tenants may claim the same host, each with a token of its own, so a claim nobody proves keeps no one out: the first tenant whose record shows gets the host, and the other claims to it are dropped. A claim never proven is dropped after 72 hours; adding the domain again gives it a new token. Only TXT records of `_tenancy.<host>` count, or of the name its CNAME leads to; DNSSEC isn't checked, the system's resolver is trusted.
 
 `tenants:domains:check` looks at the DNS of the domains that are due. Schedule it centrally every few minutes, next to the application's own tasks:
 
@@ -118,20 +120,21 @@ The domain answers only once its DNS proves it is the customer's: the command pr
 schedule.command("tenants:domains:check").every_ten_minutes().without_overlapping();
 ```
 
-| Domain | Checked |
-| --- | --- |
-| added, not proven yet | every 10 minutes for 72 hours; after that only with `--host`, as when the customer was late |
-| proven | again each day |
-| proven, record gone | still answers for 7 days; then it no longer does, and if it was primary, the tenant's subdomain is again |
+| Domain | Checked | Then |
+| --- | --- | --- |
+| claimed, not proven yet | every 10 minutes | dropped after 72 hours |
+| proven | again each day | – |
+| proven, record gone | again each day | still answers for 7 days; then it no longer does, and if it was primary, the tenant's subdomain is again |
+| lapsed | again each day | answers again when its record shows within another 7 days; dropped after that |
 
-A lapsed domain is reported to the application's error handler, and the event `DomainLapsed` lets the application tell the tenant. When its record shows again, the domain answers again, but it doesn't take the primary host back. A name server that gives no answer (a timeout, `SERVFAIL`) changes nothing, so an outage of DNS never takes a domain away. The checks ask the system's name servers, at most 8 at a time, with nothing remembered from one run to the next; the rhythm is the provider's:
+A lapsed domain is reported to the application's error handler, and the event `DomainLapsed` lets the application tell the tenant. When its record shows again within 7 days, the domain answers again, but it doesn't take the primary host back. A name server that gives no answer (a timeout, `SERVFAIL`) changes nothing, so an outage of DNS never takes a domain away. The checks ask the system's name servers, at most 8 at a time, with nothing remembered from one run to the next; the rhythm is the provider's:
 
 ```rust,ignore
 TenancyServiceProvider::new()
     .domain_checks(
         DomainChecks::new()
             .new_every(Duration::from_mins(10))       // a new domain, until it shows its record
-            .new_for(Duration::from_hours(72))        // how long a new domain is checked
+            .new_for(Duration::from_hours(72))        // how long a claim may wait for its proof
             .recheck_every(Duration::from_hours(24))  // a proven one
             .lapse_after(Duration::from_hours(7 * 24)),
     )
@@ -145,8 +148,8 @@ A tenant answers at one primary host: a request to any other host of the tenant,
 | `tenants:domains <slug>` | The tenant's hosts: which is primary, whether each answers, and the TXT record each customer's domain needs |
 | `tenants:domains:add <slug> <host>` | Adds a customer's domain and prints its TXT record |
 | `tenants:domains:primary <host>` | Makes a proven domain the primary host |
-| `tenants:domains:remove <host>` | Removes a customer's domain that isn't primary |
-| `tenants:domains:check [--host <host>]` | Checks the domains that are due, or this one now |
+| `tenants:domains:remove <host> [--tenant <slug>]` | Removes a customer's domain that isn't primary; `--tenant` names whose claim, when several tenants claim it |
+| `tenants:domains:check [--host <host>]` | Drops the claims whose time ran out and checks the domains that are due, or each claim to this one now |
 
 ### Certificates on demand
 

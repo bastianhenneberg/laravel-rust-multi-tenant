@@ -2,7 +2,6 @@
 
 use laravel::console::{Console, command};
 use laravel::db;
-use laravel::time::Timestamp;
 
 use crate::domains::{self, Verification};
 use crate::scope::central;
@@ -84,7 +83,6 @@ async fn list_domains(
         console.error(format!("No tenant has the slug `{slug}`."));
         return Ok(1);
     };
-    let settings = laravel::resolve::<Settings>().await?;
     let id = tenant.id;
     let domains = central(async move {
         TenantDomain::query()
@@ -95,15 +93,12 @@ async fn list_domains(
             .await
     })
     .await?;
-    let expired_before = Timestamp::now().saturating_sub(settings.domain_checks.new_for)?;
     let rows = domains.into_iter().map(|domain| {
         let state = match (domain.verified_at, domain.missing_since) {
             (Some(_), None) => "answers".to_owned(),
             (Some(_), Some(since)) => format!("answers, record missing since {since}"),
-            (None, _) if domain.created_at.is_some_and(|created| created < expired_before) => {
-                "expired: check with --host".to_owned()
-            }
-            (None, _) => "waiting for its record".to_owned(),
+            (None, Some(since)) => format!("lapsed, record missing since {since}"),
+            (None, None) => "waiting for its record".to_owned(),
         };
         let record = match (&domain.kind, &domain.verification_token) {
             (DomainKind::Custom, Some(token)) => format!("{} TXT {token}", domain.proof_name()),
@@ -160,6 +155,9 @@ async fn primary_domain(
 ) -> laravel::Result<u8> {
     let made = match TenantDomain::find_by_host(&host).await? {
         Some(domain) => domain.make_primary().await,
+        None if !TenantDomain::all_at(&host).await?.is_empty() => {
+            Err(laravel::abort_with(422, format!("`{host}` isn't proven yet")))
+        }
         None => Err(laravel::abort_with(404, format!("`{host}` is no tenant's domain"))),
     };
     Ok(finish(console, made, format!("`{host}` is its tenant's primary host.")))
@@ -170,9 +168,28 @@ async fn primary_domain(
 async fn remove_domain(
     /// The domain.
     host: String,
+    /// The tenant whose claim it is, when several tenants claim a domain no one proved yet.
+    #[arg(long)]
+    tenant: Option<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    let removed = match TenantDomain::find_by_host(&host).await? {
+    let domain = if let Some(slug) = tenant {
+        let Some(tenant) = by_slug(&slug).await? else {
+            console.error(format!("No tenant has the slug `{slug}`."));
+            return Ok(1);
+        };
+        tenant.domain(&host).await?
+    } else {
+        let mut claims = TenantDomain::all_at(&host).await?;
+        if claims.len() > 1 {
+            console.error(format!(
+                "Several tenants claim `{host}`: name one with --tenant <slug>."
+            ));
+            return Ok(1);
+        }
+        claims.pop()
+    };
+    let removed = match domain {
         Some(domain) => domain.remove().await,
         None => Err(laravel::abort_with(404, format!("`{host}` is no tenant's domain"))),
     };
@@ -180,30 +197,43 @@ async fn remove_domain(
 }
 
 /// Looks at the DNS of the customers' domains that are due: new ones until they show their record, proven ones again
-/// each day. One whose record stays gone stops answering after a while. Schedule it every few minutes.
+/// each day. One whose record stays gone stops answering after a while; claims whose time ran out are dropped.
+/// Schedule it every few minutes.
 #[command("tenants:domains:check")]
 async fn check_domains(
-    /// Checks only this domain, now, also one whose time to show its record ran out.
+    /// Checks only this domain now, each tenant's claim to it.
     #[arg(long)]
     host: Option<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
     let settings = laravel::resolve::<Settings>().await?;
-    let checked = match host {
-        Some(host) => match TenantDomain::find_by_host(&host).await? {
-            Some(domain) if domain.kind == DomainKind::Custom => domains::check_all(vec![domain], &settings).await?,
-            _ => {
-                console.error(format!("`{host}` is no customer's domain."));
-                return Ok(1);
-            }
-        },
-        None => domains::check_due(&settings).await?,
+    let checked = if let Some(host) = host {
+        let claims: Vec<_> = TenantDomain::all_at(&host)
+            .await?
+            .into_iter()
+            .filter(|domain| domain.kind == DomainKind::Custom)
+            .collect();
+        if claims.is_empty() {
+            console.error(format!("`{host}` is no customer's domain."));
+            return Ok(1);
+        }
+        domains::check_all(claims, &settings).await?
+    } else {
+        let run = domains::check_due(&settings).await?;
+        if run.dropped > 0 {
+            console.info(format!("{} claims whose time ran out were dropped.", run.dropped));
+        }
+        run.checked
     };
     for (domain, found) in checked {
         match found {
             Verification::Verified => console.success(format!("`{}` shows its record.", domain.host)),
             Verification::Missing => console.warn(format!("`{}` doesn't show its record.", domain.host)),
             Verification::Lapsed => console.error(format!("`{}` no longer answers.", domain.host)),
+            Verification::Taken => console.warn(format!(
+                "`{}` was proven by another tenant first: the claim of tenant {} is gone.",
+                domain.host, domain.tenant_id
+            )),
             Verification::Unknown(reason) => console.warn(format!("`{}` unchanged: {reason}", domain.host)),
         }
     }
