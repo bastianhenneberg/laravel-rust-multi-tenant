@@ -87,6 +87,9 @@ pub struct TenantDomain {
     pub last_checked_at: Option<Timestamp>,
     /// Since when a proven domain's record is gone; after a while the domain no longer answers.
     pub missing_since: Option<Timestamp>,
+    /// When a proven domain stopped answering, since its record was gone too long; its claim is dropped
+    /// [`DomainChecks::lapse_after`](crate::DomainChecks::lapse_after) later, unless the record shows again.
+    pub lapsed_at: Option<Timestamp>,
     /// When it was added.
     pub created_at: Option<Timestamp>,
     /// When it last changed.

@@ -94,11 +94,11 @@ async fn list_domains(
     })
     .await?;
     let rows = domains.into_iter().map(|domain| {
-        let state = match (domain.verified_at, domain.missing_since) {
-            (Some(_), None) => "answers".to_owned(),
-            (Some(_), Some(since)) => format!("answers, record missing since {since}"),
-            (None, Some(since)) => format!("lapsed, record missing since {since}"),
-            (None, None) => "waiting for its record".to_owned(),
+        let state = match (domain.verified_at, domain.missing_since, domain.lapsed_at) {
+            (Some(_), None, _) => "answers".to_owned(),
+            (Some(_), Some(since), _) => format!("answers, record missing since {since}"),
+            (None, _, Some(lapsed)) => format!("no longer answers since {lapsed}, its record missing"),
+            (None, _, None) => "waiting for its record".to_owned(),
         };
         let record = match (&domain.kind, &domain.verification_token) {
             (DomainKind::Custom, Some(token)) => format!("{} TXT {token}", domain.proof_name()),

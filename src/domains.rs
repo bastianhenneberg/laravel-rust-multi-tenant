@@ -7,7 +7,7 @@ use std::time::Duration;
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
-use hickory_resolver::proto::rr::RData;
+use hickory_resolver::proto::rr::{Name, RData};
 use laravel::db;
 use laravel::event::Event;
 use laravel::time::Timestamp;
@@ -137,6 +137,9 @@ pub enum Verification {
 }
 
 /// A proven domain no longer answers, since its record was gone too long.
+///
+/// Its claim is dropped [`DomainChecks::lapse_after`] after this, 7 days unless set, unless its record shows again
+/// before: then it answers again. [`TenantDomain::lapsed_at`] holds when it lapsed.
 #[derive(Debug, Clone, Event)]
 pub struct DomainLapsed {
     /// The tenant whose domain it was.
@@ -375,16 +378,12 @@ pub(crate) async fn check_due(settings: &Settings) -> laravel::Result<Run> {
     let new_since = now.saturating_sub(checks.new_for)?;
     let new_before = now.saturating_sub(checks.new_every)?;
     let proven_before = now.saturating_sub(checks.recheck_every)?;
-    // A lapsed domain went missing `lapse_after` before it lapsed, and gets `lapse_after` again to come back.
-    let lapsed_since = now
-        .saturating_sub(checks.lapse_after)?
-        .saturating_sub(checks.lapse_after)?;
+    let lapsed_before = now.saturating_sub(checks.lapse_after)?;
     let custom = DomainKind::Custom.name();
     let dropped = central(async move {
         db::query!(
             "DELETE FROM tenant_domains WHERE kind = {custom} AND verified_at IS NULL AND ( \
-             (missing_since IS NULL AND created_at <= {new_since}) \
-             OR (missing_since IS NOT NULL AND missing_since <= {lapsed_since}))"
+             (lapsed_at IS NULL AND created_at <= {new_since}) OR lapsed_at <= {lapsed_before})"
         )
         .delete()
         .await
@@ -396,10 +395,10 @@ pub(crate) async fn check_due(settings: &Settings) -> laravel::Result<Run> {
             .has_where(TenantDomain::tenant, !Tenant::status.eq(TenantStatus::Provisioning))
             .filter(
                 (TenantDomain::verified_at.is_null()
-                    & TenantDomain::missing_since.is_null()
+                    & TenantDomain::lapsed_at.is_null()
                     & TenantDomain::created_at.gt(new_since)
                     & (TenantDomain::last_checked_at.is_null() | TenantDomain::last_checked_at.lt(new_before)))
-                    | ((!TenantDomain::verified_at.is_null() | !TenantDomain::missing_since.is_null())
+                    | ((!TenantDomain::verified_at.is_null() | !TenantDomain::lapsed_at.is_null())
                         & (TenantDomain::last_checked_at.is_null() | TenantDomain::last_checked_at.lt(proven_before))),
             )
             // A domain checked drops out of the due ones, so the oldest first leave none waiting for good.
@@ -457,7 +456,7 @@ async fn prove(domain: &TenantDomain, token: String) -> laravel::Result<Verifica
         async move {
             db::transaction(async |_| {
                 let proven = db::query!(
-                    "UPDATE tenant_domains SET verified_at = coalesce(verified_at, now()), missing_since = NULL, \
+                    "UPDATE tenant_domains SET verified_at = coalesce(verified_at, now()), missing_since = NULL, lapsed_at = NULL, \
                      last_checked_at = now(), updated_at = now() WHERE id = {id} AND verification_token = {token}"
                 )
                 .update()
@@ -541,8 +540,8 @@ async fn miss(domain: &TenantDomain, lapse_after: Duration) -> laravel::Result<V
     Ok(Verification::Lapsed)
 }
 
-/// The domain no longer answers, and its tenant's subdomain is primary again if it was. `missing_since` stays: the
-/// claim is dropped `lapse_after` after it lapsed, unless its record shows again. Whether it was primary, or `None`
+/// The domain no longer answers, and its tenant's subdomain is primary again if it was. Its claim is dropped
+/// `lapse_after` after `lapsed_at`, unless its record shows again. Whether it was primary, or `None`
 /// when another check lapsed it first.
 async fn lapse(id: i64) -> laravel::Result<Option<bool>> {
     let subdomain = DomainKind::Subdomain.name();
@@ -557,7 +556,8 @@ async fn lapse(id: i64) -> laravel::Result<Option<bool>> {
                 return Ok(None);
             };
             db::query!(
-                "UPDATE tenant_domains SET verified_at = NULL, is_primary = false, updated_at = now() WHERE id = {id}"
+                "UPDATE tenant_domains SET verified_at = NULL, lapsed_at = now(), is_primary = false, updated_at = now() \
+                 WHERE id = {id}"
             )
             .update()
             .await?;
@@ -577,17 +577,28 @@ async fn lapse(id: i64) -> laravel::Result<Option<bool>> {
 }
 
 /// Whether a TXT record at `name` shows `token`; `Err` when DNS gave no answer. A name that doesn't exist, or has no
-/// TXT record, shows nothing. The resolver keeps only the records of `name` and of the names its CNAME records lead to,
-/// so a record a server's answer carries for another name proves nothing. DNSSEC isn't checked; the system's resolver
-/// is trusted.
+/// TXT record, shows nothing. Only records of `name`, or of the names its CNAME records lead to, count: an answer that
+/// has a record of `name` reaches here whole, with whatever else a server put in it. DNSSEC isn't checked; the
+/// system's resolver is trusted.
 async fn shows(resolver: &TokioResolver, name: &str, token: &str) -> Result<bool, String> {
-    let lookup = match resolver.txt_lookup(format!("{name}.")).await {
+    let asked = Name::from_ascii(format!("{name}.")).map_err(|error| format!("`{name}` is no DNS name: {error}"))?;
+    let lookup = match resolver.txt_lookup(asked.clone()).await {
         Ok(lookup) => lookup,
         Err(error) if error.is_no_records_found() || error.is_nx_domain() => return Ok(false),
         Err(error) => return Err(format!("DNS gave no answer for `{name}`: {error}")),
     };
-    Ok(lookup.answers().iter().any(|record| match &record.data {
-        RData::TXT(txt) => txt
+    let answers = lookup.answers();
+    let mut names = vec![asked];
+    // A CNAME chain lists each step after the one it leads from, so one pass in order follows it.
+    for record in answers {
+        if let RData::CNAME(target) = &record.data
+            && names.contains(&record.name)
+        {
+            names.push(target.0.clone());
+        }
+    }
+    Ok(answers.iter().any(|record| match &record.data {
+        RData::TXT(txt) if names.contains(&record.name) => txt
             .txt_data
             .iter()
             .flat_map(|part| part.iter().copied())

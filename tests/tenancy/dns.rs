@@ -78,7 +78,8 @@ impl Dns {
         );
     }
 
-    /// Answers `name` with a TXT record of `owner` alone, which a server's answer may carry and which proves nothing.
+    /// Answers `name` with a TXT record of its own that shows something else, and one of `owner` that shows `value`:
+    /// a server's answer may carry records of other names, and those prove nothing.
     pub fn show_under(&self, name: &str, owner: &str, value: &str) {
         self.set(
             name,
@@ -154,6 +155,12 @@ fn reply(question: &Message, dns: &Dns) -> Message {
                 reply
                     .answers
                     .push(Record::from_rdata(name.clone(), 60, RData::CNAME(CNAME(owner.clone()))));
+            } else {
+                reply.answers.push(Record::from_rdata(
+                    name.clone(),
+                    60,
+                    RData::TXT(TXT::try_new([b"something-else".to_vec()].into_iter()).unwrap()),
+                ));
             }
             reply.answers.push(Record::from_rdata(
                 owner,

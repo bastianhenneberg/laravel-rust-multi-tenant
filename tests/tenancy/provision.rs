@@ -636,23 +636,32 @@ async fn a_long_name_or_an_odd_administrator_is_refused_before_anything_is_made(
 }
 
 fn slow_setup() -> Application {
-    common::with_provisioning_through(r#"[ "$1" = tenant:setup ] && sleep 3"#)
+    let started = Markers::prepare("slow").join("started").display().to_string();
+    common::with_provisioning_through(&format!(
+        r#"[ "$1" = tenant:setup ] && {{ : > '{started}'; sleep 3; }}"#
+    ))
 }
 
 #[laravel::test(app = slow_setup)]
 async fn a_caller_that_stops_waiting_doesnt_stop_the_making(app: Application) {
     use laravel::time::ToSpan;
     let provisioning = Provisioning::make(&app).await;
+    let markers = Markers::take("slow");
+    let started = markers.file("started");
 
-    let cut = laravel::task::timeout(
-        1.seconds(),
-        laravel_rust_tenants::create(NewTenant::new("acme", "Acme")),
-    )
-    .await;
+    // The caller stops waiting once the setup runs, not after a fixed time a busy machine may not get that far in.
+    let mut creating = Box::pin(laravel_rust_tenants::create(NewTenant::new("acme", "Acme")));
+    let mut waited = 0;
+    while !started.exists() && waited < 600 {
+        let ended = laravel::task::timeout(100.milliseconds(), creating.as_mut()).await;
+        assert!(ended.is_err(), "the making ended before its setup ran");
+        waited += 1;
+    }
+    drop(creating);
     let discard_meanwhile = app.command("tenants:discard acme").await;
     let made = until(30, async || status("acme").await == Some(TenantStatus::Active)).await;
 
-    assert!(cut.is_err(), "the caller stopped waiting");
+    assert!(started.exists(), "the setup started");
     discard_meanwhile
         .assert_exit_code(1)
         .assert_error_output_contains("is being made right now");

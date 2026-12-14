@@ -39,6 +39,9 @@ async fn hours_ago(host: &str, column: &str, hours: i32) {
         "missing_since" => db::query!(
             "UPDATE tenant_domains SET missing_since = now() - make_interval(hours => {hours}) WHERE host = {host}"
         ),
+        "lapsed_at" => db::query!(
+            "UPDATE tenant_domains SET lapsed_at = now() - make_interval(hours => {hours}) WHERE host = {host}"
+        ),
         _ => panic!("no time `{column}`"),
     };
     assert_eq!(moved.update().await.unwrap(), 1);
@@ -241,6 +244,7 @@ async fn a_primary_domain_whose_record_is_gone_for_a_week_stops_answering(app: A
     assert_eq!(before_the_week, Verification::Missing);
     assert_eq!(lapsed.verified_at, None);
     assert!(lapsed.missing_since.is_some());
+    assert!(lapsed.lapsed_at.is_some());
     assert!(!lapsed.is_primary);
     assert_eq!(
         not_yet.verified_at, None,
@@ -252,6 +256,7 @@ async fn a_primary_domain_whose_record_is_gone_for_a_week_stops_answering(app: A
     });
     assert_eq!(common::reported("the domain `shop.verfall.example`"), 1);
     let back = domain("shop.verfall.example").await;
+    assert_eq!(back.lapsed_at, None);
     assert!(back.verified_at.is_some());
     assert!(
         !back.is_primary,
@@ -322,6 +327,10 @@ async fn claims_whose_time_ran_out_are_dropped(app: Application) {
     tenant.add_domain("young.verfallen.example").await.unwrap();
     let gone = tenant.add_domain("gone.verfallen.example").await.unwrap();
     let back = tenant.add_domain("back.verfallen.example").await.unwrap();
+    let kept = tenant.add_domain("kept.verfallen.example").await.unwrap();
+    dns().show(&kept.proof_name(), kept.verification_token.as_deref().unwrap());
+    kept.verify().await.unwrap();
+    hours_ago("kept.verfallen.example", "created_at", 73).await;
     for proven in [&gone, &back] {
         dns().show(&proven.proof_name(), proven.verification_token.as_deref().unwrap());
         proven.verify().await.unwrap();
@@ -335,9 +344,11 @@ async fn claims_whose_time_ran_out_are_dropped(app: Application) {
             .update()
             .await
             .unwrap();
+        hours_ago(host, "missing_since", 30 * 24).await;
     }
-    hours_ago("gone.verfallen.example", "missing_since", 14 * 24 + 1).await;
-    hours_ago("back.verfallen.example", "missing_since", 14 * 24 - 1).await;
+    // The week to come back counts from the lapse, however long the record was gone before it.
+    hours_ago("gone.verfallen.example", "lapsed_at", 7 * 24 + 1).await;
+    hours_ago("back.verfallen.example", "lapsed_at", 7 * 24 - 1).await;
 
     app.command("tenants:domains:check")
         .await
@@ -354,6 +365,10 @@ async fn claims_whose_time_ran_out_are_dropped(app: Application) {
     );
     assert_eq!(rows("young.verfallen.example").await.len(), 1);
     assert_eq!(rows("back.verfallen.example").await.len(), 1);
+    assert!(
+        domain("kept.verfallen.example").await.verified_at.is_some(),
+        "a proven domain stays, however old"
+    );
 }
 
 #[laravel::test(app = common::with_dns)]
