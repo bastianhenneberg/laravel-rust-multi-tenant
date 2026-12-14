@@ -214,7 +214,7 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 
 - Dateien: Das Paket hat noch keine Platte je Mandant. Eine Platte im lokalen Dateisystem oder ein Bucket ist allen Mandanten gemeinsam; lege die Dateien jedes Mandanten unter einen eigenen Pfad.
 - Einen Speicher, den die Anwendung im Code beim Namen wählt, etwa `cache::store("memory")`, prüft das Paket nicht; nur die Standards.
-- Die Verbindung eines Mandanten übernimmt aus der zentralen URL nur, wie der Server sicher zu erreichen ist (`sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`), und keine der ersten Anweisungen der zentralen Verbindung (`init_sql`).
+- Die Verbindung eines Mandanten übernimmt aus der zentralen URL nur, wie der Server sicher zu erreichen ist (`host`, `port`, `sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`; `?host=/run/postgresql` erreicht ihn über seinen Unix-Socket), und keine der ersten Anweisungen der zentralen Verbindung (`init_sql`).
 - Das Passwort der Rolle ist mit dem Schlüssel der Anwendung verschlüsselt. Nach einem neuen Schlüssel den alten in `APP_PREVIOUS_KEYS` behalten, bis jeder Mandant neu gespeichert ist.
 - Nur PostgreSQL: Ein Mandant ist eine Datenbank und eine Rolle auf dem Server der zentralen Verbindung.
 - Noch löscht kein Befehl einen Mandanten. Bis einer erst seine Daten exportiert und wartet, bevor er etwas löscht: Datenbank und Rolle von Hand löschen, dann die Zeile des Mandanten.

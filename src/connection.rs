@@ -75,9 +75,12 @@ fn tenant_config(
 }
 
 /// The parameters a central URL's query may carry: how to reach the server safely. The framework's PostgreSQL driver
-/// reads the query after the rest of the URL, so every other one it reads, `user`, `password`, `dbname`, `host`,
-/// `port`, `options` or a client certificate, would override the tenant's role, database or server.
-const KEPT_PARAMETERS: [&str; 6] = [
+/// reads the query after the rest of the URL, so every other one it reads, `user`, `password`, `dbname`, `options` or a
+/// client certificate, would override the tenant's role or database. `host` and `port` name the server, the central
+/// one's and so the tenants': `?host=/run/postgresql` is how a URL reaches it over its Unix socket.
+const KEPT_PARAMETERS: [&str; 8] = [
+    "host",
+    "port",
     "sslmode",
     "ssl-mode",
     "sslrootcert",
@@ -176,6 +179,18 @@ mod tests {
     }
 
     #[test]
+    fn a_tenant_reaches_the_central_server_over_its_socket_too() {
+        let central = Source::Url("postgres://app@localhost/central?host=/run/postgresql&port=5433".to_owned());
+
+        let source = source_for(&central, "central_acme", "central_acme", "pw").unwrap();
+
+        assert_eq!(
+            url_of(&source),
+            "postgres://central_acme:pw@localhost/central_acme?host=/run/postgresql&port=5433"
+        );
+    }
+
+    #[test]
     fn only_postgres_can_hold_tenants() {
         for url in ["mysql://app@db/central", "sqlite::memory:", "not a url"] {
             let central = Source::Url(url.to_owned());
@@ -197,7 +212,6 @@ mod tests {
             "options=-c%20role%3Dpostgres",
             "sslcert=/c",
             "sslkey=/k",
-            "host=other",
         ] {
             let central = Source::Url(format!("postgres://app:secret@db/central?sslmode=require&{parameter}"));
             let fault = central_fault(&central).unwrap_or_else(|| panic!("{parameter} should be refused"));
