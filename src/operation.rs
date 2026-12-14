@@ -169,8 +169,9 @@ pub(crate) struct Shown {
     /// Its database, and the role that opens it.
     pub(crate) database: String,
     pub(crate) domains: Vec<ShownDomain>,
-    /// Its settings, read in its scope; none while it is made or deleted.
-    pub(crate) settings: Vec<TenantSetting>,
+    /// Its settings, read in its scope; none while it is made or deleted, and `null` while its database doesn't
+    /// answer, so the rest of the page still shows, such as to suspend or delete it.
+    pub(crate) settings: Option<Vec<TenantSetting>>,
 }
 
 /// The tenant `id`, from the central database; `404` when there is none.
@@ -203,7 +204,13 @@ pub(crate) async fn show<U: TenantOperator>(operator: &U, tenant: Tenant) -> lar
             .await
     })
     .await?;
-    let settings = settings_of(operator, &tenant).await?;
+    let settings = match settings_of(operator, &tenant).await {
+        Ok(settings) => Some(settings),
+        Err(error) => {
+            laravel::report(error.context(format!("the settings of tenant `{}` can't be read", tenant.slug)));
+            None
+        }
+    };
     let host = domains
         .iter()
         .find(|domain| domain.is_primary && domain.verified_at.is_some())

@@ -12,7 +12,7 @@ use laravel_rust_tenants::mcp::{TenantHolder, tools};
 use laravel_rust_tenants::{DeleteTenant, ProvisionTenant, Tenant, TenantStatus, run};
 use serde_json::Value;
 
-use crate::common::tenant_row;
+use crate::common::{TestTenant, tenant_row};
 use crate::console::{self, User, beta_of, noted, status_of};
 
 const NOT_FOUND: &str = "[mcp-access.not_found] Not found.";
@@ -338,7 +338,8 @@ async fn the_tools_add_domains_and_set_settings_as_the_pages_do(app: Application
     .await;
     assert!(early["structuredContent"]["errors"]["host"][0].is_string(), "{early}");
 
-    let initech = tenant_row("initech", TenantStatus::Active).await;
+    let initech_tenant = TestTenant::at("initech", "initech.example.test", true).await;
+    let initech = &initech_tenant.tenant;
     let added = call(
         &app,
         &token,
@@ -368,6 +369,7 @@ async fn the_tools_add_domains_and_set_settings_as_the_pages_do(app: Application
 
     let actions: Vec<_> = noted().await.into_iter().map(|(action, ..)| action).collect();
     assert_eq!(actions, ["tenants.domain_added", "tenants.setting_changed"]);
+    initech_tenant.drop().await;
     Ok(())
 }
 

@@ -132,7 +132,8 @@ impl Action {
                  Narrow it with `search` (a part of the slug or name) and `status`; `page` from 1."
             }
             Self::Show => {
-                "One tenant with its domains, the TXT record that proves each customer's domain, and its settings."
+                "One tenant with its domains, the TXT record that proves each customer's domain, and its settings \
+                 (`null` while its database doesn't answer)."
             }
             Self::Create => {
                 "Starts making a tenant: its subdomain `<slug>.<domain>` now, its database, role, migrations and setup \

@@ -106,7 +106,9 @@ export default function Show({ shown, urls, domain_links, index }: PageProps<'ve
                 {!busy && <AddDomain action={urls.domains} />}
             </FormSection>
             <FormSection title={t('tenants.show.settings')} description={t('tenants.show.settings_explanation')}>
-                {shown.settings.length === 0 ? (
+                {shown.settings === null ? (
+                    <p className="text-sm text-muted-foreground">{t('tenants.show.settings_unreadable')}</p>
+                ) : shown.settings.length === 0 ? (
                     <p className="text-sm text-muted-foreground">{t('tenants.show.no_settings')}</p>
                 ) : (
                     shown.settings.map((setting) => (

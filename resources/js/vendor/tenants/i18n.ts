@@ -65,6 +65,8 @@ const en = {
     'tenants.show.settings': 'Settings',
     'tenants.show.settings_explanation': 'What the application lets you set for this tenant.',
     'tenants.show.no_settings': 'No settings, or none while the tenant is made or deleted.',
+    'tenants.show.settings_unreadable':
+        "The tenant's settings can't be read right now: its database doesn't answer. Everything else here works.",
     'tenants.show.state': 'Status',
     'tenants.show.state_explanation':
         'A suspended tenant answers 503 and keeps its data. Only a suspended tenant can be deleted: its database is dumped on the server first.',
@@ -164,6 +166,8 @@ const de: Record<MessageKey, string> = {
     'tenants.show.settings': 'Einstellungen',
     'tenants.show.settings_explanation': 'Was die Anwendung für diesen Mandanten einstellen lässt.',
     'tenants.show.no_settings': 'Keine Einstellungen, oder keine, solange der Mandant angelegt oder gelöscht wird.',
+    'tenants.show.settings_unreadable':
+        'Die Einstellungen des Mandanten lassen sich gerade nicht lesen: Seine Datenbank antwortet nicht. Alles andere hier funktioniert.',
     'tenants.show.state': 'Status',
     'tenants.show.state_explanation':
         'Ein gesperrter Mandant antwortet mit 503 und behält seine Daten. Nur ein gesperrter Mandant lässt sich löschen: Seine Datenbank wird vorher auf dem Server gesichert.',

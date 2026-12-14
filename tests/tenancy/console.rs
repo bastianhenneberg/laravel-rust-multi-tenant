@@ -63,10 +63,14 @@ impl TenantOperator for User {
         Ok(())
     }
 
-    // Read and set in the tenant's scope: the switch is the current tenant's.
+    // Read and set in the tenant's scope: the switch is the current tenant's, and reading it asks the tenant's
+    // database, as an application's settings do.
     fn tenant_settings(&self) -> impl Future<Output = laravel::Result<Vec<TenantSetting>>> + Send {
         let slug = current().map_or_else(String::new, |tenant| tenant.slug);
-        std::future::ready(Ok(vec![TenantSetting::switch("beta", "Beta", beta_of(&slug))]))
+        async move {
+            db::query!("SELECT 1").scalar::<i32>().await?;
+            Ok(vec![TenantSetting::switch("beta", "Beta", beta_of(&slug))])
+        }
     }
 
     fn change_tenant_setting(&self, name: &str, value: &str) -> impl Future<Output = laravel::Result<bool>> + Send {
@@ -640,7 +644,8 @@ async fn a_customers_domain_is_added_proven_made_primary_and_removed(app: Applic
 #[laravel::test(app = create)]
 async fn a_setting_is_set_in_the_tenants_scope_to_one_of_its_choices(app: Application) -> laravel::Result<()> {
     let ada = User::operator().await?;
-    let tenant = tenant_row("settings-tenant", TenantStatus::Active).await;
+    let settings_tenant = TestTenant::at("settings", "settings.example.test", true).await;
+    let tenant = &settings_tenant.tenant;
     let path = format!("/admin/tenants/{}/settings", tenant.id);
 
     for (setting, value) in [("beta", "maybe"), ("gamma", "on")] {
@@ -653,13 +658,13 @@ async fn a_setting_is_set_in_the_tenants_scope_to_one_of_its_choices(app: Applic
         .json(json!({}))
         .await
         .assert_unprocessable();
-    assert!(!beta_of("settings-tenant"));
+    assert!(!beta_of("settings"));
 
     json_client(app.put(format!("{path}/beta")).acting_as(&ada))
         .json(json!({ "value": "on" }))
         .await
         .assert_no_content();
-    assert!(beta_of("settings-tenant"));
+    assert!(beta_of("settings"));
 
     let shown = json_client(app.get(format!("/admin/tenants/{}", tenant.id)).acting_as(&ada))
         .await
@@ -675,6 +680,21 @@ async fn a_setting_is_set_in_the_tenants_scope_to_one_of_its_choices(app: Applic
             Some("on".to_owned())
         )]
     );
+    settings_tenant.drop().await;
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_tenant_whose_database_doesnt_answer_still_shows(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let gone = tenant_row("gone", TenantStatus::Suspended).await;
+
+    let shown = json_client(app.get(format!("/admin/tenants/{}", gone.id)).acting_as(&ada)).await;
+
+    shown.assert_ok();
+    let shown = shown.json();
+    assert_eq!(shown["tenant"]["slug"], json!("gone"));
+    assert_eq!(shown["settings"], json!(null));
     Ok(())
 }
 
