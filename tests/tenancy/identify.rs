@@ -7,7 +7,7 @@ use serde_json::json;
 use laravel::model::update;
 use laravel_rust_tenants::{Tenant, TenantStatus};
 
-use crate::common::{self, CENTRAL, TestTenant};
+use crate::common::{self, CENTRAL, TestTenant, as_role, sql};
 
 #[laravel::test(app = common::create)]
 async fn a_request_runs_as_the_tenant_at_its_host(app: Application) {
@@ -208,4 +208,66 @@ async fn the_web_servers_questions_are_limited(app: Application) {
     ];
 
     assert_eq!(answers, [404, 429]);
+}
+
+/// The application with a page that keeps a count in the visitor's session and, with the console's pages, an
+/// Inertia page.
+fn with_a_page() -> Application {
+    common::configure_with(laravel_rust_tenants::TenancyServiceProvider::new)
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/visits", visits);
+                #[cfg(feature = "ui")]
+                route.inertia("/welcome", "Welcome");
+            });
+        })
+        .with_middleware(|middleware, _| {
+            #[cfg(feature = "ui")]
+            middleware.web(|web| {
+                web.append(laravel::inertia::middleware(crate::console::Pages));
+            });
+            #[cfg(not(feature = "ui"))]
+            let _ = middleware;
+        })
+        .refresh_database()
+        .create()
+}
+
+/// How often this visitor has been here, counted in the session, and as whom the page runs.
+async fn visits(session: Session) -> Json<serde_json::Value> {
+    let visits = session.get::<u32>("visits").unwrap_or(0) + 1;
+    session.put("visits", visits);
+    let tenant = laravel_rust_tenants::current().map(|tenant| tenant.slug);
+    Json(json!({ "tenant": tenant, "visits": visits }))
+}
+
+#[laravel::test(app = with_a_page)]
+async fn a_page_at_a_tenants_host_keeps_what_its_request_set_up(app: Application) {
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let own = as_role(&acme.database, &acme.database, &acme.tenant.db_password);
+    sql(
+        &own,
+        "CREATE TABLE sessions (id varchar PRIMARY KEY, user_id bigint, ip_address varchar(45), user_agent text, \
+         payload text NOT NULL, last_activity timestamp NOT NULL)"
+            .to_owned(),
+    )
+    .await;
+    own.disconnect();
+
+    let first = app.get("/visits").header("host", "acme.example.test").await;
+    let second = app
+        .get("/visits")
+        .header("host", "acme.example.test")
+        .with_cookies_from(&first)
+        .await;
+
+    first.assert_ok().assert_json(json!({ "tenant": "acme", "visits": 1 }));
+    second.assert_ok().assert_json(json!({ "tenant": "acme", "visits": 2 }));
+    // Inertia keeps what its middleware set up for the request; a context of its own would lose it.
+    #[cfg(feature = "ui")]
+    app.get("/welcome")
+        .header("host", "acme.example.test")
+        .await
+        .assert_ok();
+    acme.drop().await;
 }

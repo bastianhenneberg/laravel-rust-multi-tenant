@@ -1,7 +1,7 @@
 //! The console: only for someone who looks after the tenants, only at the application's own hosts, as JSON and as
 //! pages, with each change noted to the application.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use laravel::auth::{Authenticatable, RememberToken};
@@ -41,8 +41,14 @@ pub struct User {
 /// The tenants whose switch `beta` is on, by slug; each test names its tenants for itself.
 static BETA: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-/// Whether the work that changed a setting last, in the tenant's scope, saw the token its request came in with.
-pub static SAW_A_TOKEN: Mutex<Option<bool>> = Mutex::new(None);
+/// Whether the work that last changed a setting of a tenant, by slug, saw the token its request came in with. One entry
+/// per tenant, so the tests that change settings at once each read their own.
+static SAW_A_TOKEN: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+
+#[cfg(feature = "mcp")]
+pub fn saw_a_token(slug: &str) -> Option<bool> {
+    SAW_A_TOKEN.lock().unwrap().as_ref()?.get(slug).copied()
+}
 
 pub fn beta_of(slug: &str) -> bool {
     BETA.lock().unwrap().as_ref().is_some_and(|on| on.contains(slug))
@@ -77,7 +83,14 @@ impl TenantOperator for User {
     }
 
     async fn change_tenant_setting(&self, name: &str, value: &str) -> laravel::Result<bool> {
-        *SAW_A_TOKEN.lock().unwrap() = Some(laravel_rust_api_tokens::current_token().await.is_some());
+        let saw = laravel_rust_api_tokens::current_token().await.is_some();
+        if let Some(tenant) = current() {
+            SAW_A_TOKEN
+                .lock()
+                .unwrap()
+                .get_or_insert_with(HashMap::new)
+                .insert(tenant.slug, saw);
+        }
         let changed = match current() {
             Some(tenant) if name == "beta" => {
                 let mut on = BETA.lock().unwrap();

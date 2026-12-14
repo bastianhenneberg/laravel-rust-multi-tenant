@@ -71,7 +71,14 @@ export default function Show({ shown, urls, domain_links, index }: PageProps<'ve
                     </Button>
                 }
             />
-            <FormSection title={t('tenants.show.overview')} description={t('tenants.show.overview_explanation')}>
+            <FormSection
+                title={t('tenants.show.overview')}
+                description={t(
+                    tenant.failure === null
+                        ? 'tenants.show.overview_explanation'
+                        : 'tenants.show.overview_explanation_failed',
+                )}
+            >
                 <dl className="grid gap-3 text-sm sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-6">
                     <dt className="text-muted-foreground">{t('tenants.show.slug')}</dt>
                     <dd className="font-mono wrap-anywhere">{tenant.slug}</dd>

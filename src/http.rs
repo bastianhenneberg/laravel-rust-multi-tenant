@@ -131,7 +131,6 @@ pub async fn index<U: TenantOperator>(
             query: filter.understood(),
             statuses: &STATUSES,
             create: route!(create::<U>)?,
-            index: route!(index::<U>)?,
         };
         return Ok(page.render().into_response());
     }
@@ -482,8 +481,6 @@ struct IndexPage {
     statuses: &'static [TenantStatus],
     /// The form for a new tenant.
     create: String,
-    /// The list without filters.
-    index: String,
 }
 
 /// The form for a new tenant.
