@@ -271,6 +271,7 @@ impl ServiceProvider for TenancyServiceProvider {
                 return Err(laravel::abort_with(500, format!("tenancy: {fault}")));
             }
             if laravel::resolve::<Settings>().await?.process_tenant.is_some() {
+                provision::refuse_in_tenant_process()?;
                 framework_gaps::tenant_processes::check_connection().await?;
             } else {
                 framework_gaps::tenant_processes::mark_queued_jobs();

@@ -575,6 +575,26 @@ async fn a_tenants_process_runs_only_as_the_tenants_role(_app: Application) {
     assert!(fault.contains("not as `someone_else@"), "{fault}");
 }
 
+#[laravel::test(app = common::create)]
+async fn a_tenants_process_that_sees_the_provisioning_connection_doesnt_start(_app: Application) {
+    let fault = common::as_tenant_process("postgres")
+        .with_env(
+            "TENANCY_PROVISION_DATABASE_URL",
+            "postgres://maker:secret@localhost/central",
+        )
+        .create()
+        .boot()
+        .await
+        .err()
+        .map_or_default(|error| error.to_string());
+
+    assert!(
+        fault.contains("a tenant's process sees `TENANCY_PROVISION_DATABASE_URL`"),
+        "{fault}"
+    );
+    assert!(!fault.contains("secret"), "{fault}");
+}
+
 #[laravel::test(app = common::tenant_seven)]
 async fn a_tenants_process_is_the_tenant_on_its_own_connection_only(app: Application) {
     let elsewhere = db::using_connection("elsewhere", async { laravel_rust_tenants::current() }).await;

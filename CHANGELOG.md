@@ -9,7 +9,8 @@ All notable changes to this crate are documented here. The format follows
 
 - `TenancyServiceProvider`: the `tenants` and `tenant_domains` tables, the tenant found by the request's host before any
   other middleware, and the checks that keep an application from starting where tenants would share a store, a session
-  cookie or broadcast channels, or where the central URL would override a tenant's role.
+  cookie or broadcast channels, where the central URL would override a tenant's role, or where a tenant's process sees
+  the provisioning connection.
 - `run` and `current`: work run as a tenant, on its database with its role.
 - `Tenant`, `TenantDomain`, `TenantStatus` and `DomainKind`; `connection_name` and `forget`.
 - `tenants:work`, `tenants:schedule` and `tenants:migrate`: a tenant's jobs, scheduled tasks and migrations, each in a

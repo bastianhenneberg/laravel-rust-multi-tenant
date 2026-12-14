@@ -2,8 +2,9 @@
 //! and what the application sets up there. All of it, or none of it.
 //!
 //! Making roles and databases takes rights the application must not have while it serves requests. They come with a
-//! connection of their own, `TENANCY_PROVISION_DATABASE_URL`, which only the console and the central worker are given,
-//! and which a tenant's process never sees.
+//! connection of their own, `TENANCY_PROVISION_DATABASE_URL`, which only the console and the central worker are given.
+//! A tenant's process is started without it, and refuses to start when it sees it anyway, from its environment or the
+//! application's `.env`.
 
 use laravel::config::Section;
 use laravel::config::database::{ConnectionConfig, Source};
@@ -48,6 +49,27 @@ pub(crate) struct Provisioning {
     /// A role with `CREATEDB` and `CREATEROLE` on the central connection's server.
     #[env("TENANCY_PROVISION_DATABASE_URL")]
     url: Option<String>,
+}
+
+/// Refuses a tenant's process that sees the provisioning connection: whatever runs as the tenant could make and open
+/// every tenant's role and database with it. The process is started without the variable, so it came from the
+/// application's `.env`, which every process of the application reads, or from the service it runs in.
+pub(crate) fn refuse_in_tenant_process() -> laravel::Result<()> {
+    let seen = laravel::config()
+        .section::<Provisioning>()
+        .url
+        .as_ref()
+        .is_some_and(|url| !url.is_empty());
+    if seen {
+        return Err(laravel::abort_with(
+            500,
+            format!(
+                "tenancy: a tenant's process sees `{PROVISION_URL}`, which could open every tenant's database; give it \
+                 only to the processes that make tenants, never in the application's `.env`"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// What a new tenant is made from.
@@ -666,19 +688,33 @@ struct Server {
     database: String,
 }
 
-/// The server and database of a PostgreSQL connection.
+/// The server and database of a PostgreSQL connection: a URL's `host` and `port` in its query win over the ones before
+/// its path, as the driver reads them, and a socket over a host.
 fn server_of(source: &Source) -> Option<Server> {
     match source {
         Source::Url(url) => {
             let url = url::Url::parse(url).ok()?;
+            let mut host = url.host_str()?.to_ascii_lowercase();
+            let mut port = url.port().unwrap_or(5432);
+            for (name, value) in url.query_pairs() {
+                match name.as_ref() {
+                    "host" if value.starts_with('/') => host = value.into_owned(),
+                    "host" if !value.is_empty() => host = value.to_ascii_lowercase(),
+                    "port" => port = value.parse().ok()?,
+                    _ => {}
+                }
+            }
             Some(Server {
-                host: url.host_str()?.to_ascii_lowercase(),
-                port: url.port().unwrap_or(5432),
+                host,
+                port,
                 database: url.path().trim_start_matches('/').to_owned(),
             })
         }
         Source::Postgres(options) => Some(Server {
-            host: options.host.to_ascii_lowercase(),
+            host: options.socket.as_ref().map_or_else(
+                || options.host.to_ascii_lowercase(),
+                |socket| socket.display().to_string(),
+            ),
             port: options.port,
             database: options.database.clone().unwrap_or_default(),
         }),
@@ -912,6 +948,30 @@ mod tests {
                 port: 5432,
                 database: "app".to_owned()
             })
+        );
+    }
+
+    #[test]
+    fn the_server_of_a_url_is_the_one_its_query_names() {
+        let socket = |url: &str| server_of(&Source::Url(url.to_owned())).map(|server| (server.host, server.port));
+
+        assert_eq!(
+            socket("postgres://u@localhost/app?host=/run/postgresql"),
+            Some(("/run/postgresql".to_owned(), 5432))
+        );
+        assert_ne!(
+            socket("postgres://u@localhost/app?host=/a"),
+            socket("postgres://u@localhost/app?host=/b")
+        );
+        assert_eq!(
+            socket("postgres://u@localhost/app?host=DB.internal&port=5433"),
+            Some(("db.internal".to_owned(), 5433))
+        );
+        let mut options = laravel::config::database::PostgresOptions::new();
+        options.socket = Some("/run/postgresql".into());
+        assert_eq!(
+            server_of(&Source::Postgres(options)).map(|server| server.host),
+            Some("/run/postgresql".to_owned())
         );
     }
 }
