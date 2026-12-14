@@ -331,6 +331,16 @@ async fn settle(console: &mut Console, tenant: &Tenant, queues: Option<&[String]
     warn_unless_saved(console, tenant, saved);
 }
 
+/// The time the tenant's next job on any queue is due goes into the central column, for a tenant just made: its
+/// migrations and setup ran in processes of its own, where nothing notes the jobs they queued, as the first
+/// administrator's mail.
+pub(crate) async fn note_next_job(tenant: &Tenant) -> laravel::Result<()> {
+    match next_job(tenant, None).await? {
+        Some(at) => central(request_work_at(tenant.id, at.max(Timestamp::now()))).await,
+        None => Ok(()),
+    }
+}
+
 /// Warns when the tenant's next request couldn't be saved in the central column.
 fn warn_unless_saved(console: &mut Console, tenant: &Tenant, saved: laravel::Result<()>) {
     if let Err(error) = saved {

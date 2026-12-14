@@ -12,7 +12,7 @@ use laravel::console::{Console, command};
 use laravel::db::{self, AssertSqlSafe, Connection, Transaction};
 use laravel::queue::{Queueable, job};
 
-use crate::framework_gaps::tenant_processes::tenant_process;
+use crate::framework_gaps::tenant_processes::{note_next_job, tenant_process};
 use crate::refusal::{Refusal, Refused};
 use crate::scope::central;
 use crate::settings::Settings;
@@ -240,6 +240,10 @@ async fn make(
                         ),
                     )
                 })?;
+                if let Err(error) = note_next_job(&tenant).await {
+                    // The hourly look at every tenant still finds the jobs.
+                    laravel::report(error);
+                }
                 let id = tenant.id;
                 Box::pin(central(async move { Tenant::find_or_fail(id).await })).await
             }

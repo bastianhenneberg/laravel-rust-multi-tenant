@@ -9,7 +9,7 @@ use laravel::testing::prelude::*;
 use laravel_rust_tenants::{NewTenant, Tenant, TenantDomain, TenantStatus, run};
 
 use crate::common::{self, Markers, PROVISIONER_PASSWORD};
-use crate::processes::Central;
+use crate::processes::{Central, WriteNote};
 
 /// What the application sets up in a new tenant's process: notes who it ran as, for whom, and what it could see.
 #[command("tenant:setup")]
@@ -39,6 +39,17 @@ async fn setup(
     db::query!("INSERT INTO setup_notes (body) VALUES ({body})")
         .insert()
         .await?;
+    if admin.as_deref() == Some("mail@example.test") {
+        db::default_connection()?
+            .query("CREATE TABLE notes (body text NOT NULL)")
+            .unprepared()
+            .await?;
+        WriteNote {
+            body: "mail to the first admin".into(),
+        }
+        .dispatch()
+        .await?;
+    }
     Ok(u8::from(admin.as_deref() == Some("fail@example.test")))
 }
 
@@ -264,6 +275,33 @@ async fn a_new_tenant_gets_a_database_and_role_of_its_own_migrated_and_set_up(ap
             "setup of acme for chef@acme.test at http://acme.tenants.test, provisioning seen: false, password in \
           arguments: false"
         ]
+    );
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_provisioning)]
+async fn a_job_queued_while_a_tenant_is_made_runs_without_waiting_for_the_look_at_every_tenant(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+
+    app.command("tenants:create acme --name Acme --admin mail@example.test")
+        .await
+        .assert_successful();
+
+    let acme = tenant("acme").await;
+    assert!(acme.work_requested_at.is_some(), "the job of the setup is noted");
+    app.command("tenants:work --stop-when-empty --recheck 0")
+        .await
+        .assert_successful();
+    let sent = run(&acme, async {
+        db::query!("SELECT body FROM notes").scalar::<String>().await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        sent.as_deref()
+            .is_some_and(|sent| sent.starts_with("mail to the first admin for acme at http://acme.tenants.test/")),
+        "{sent:?}"
     );
     provisioning.drop().await;
 }
