@@ -198,7 +198,7 @@ async fn remove_domain(
 
 /// Looks at the DNS of the customers' domains that are due: new ones until they show their record, proven ones again
 /// each day. One whose record stays gone stops answering after a while; claims whose time ran out are dropped.
-/// Schedule it every few minutes.
+/// The provider schedules it every minute, centrally; it checks only what is due.
 #[command("tenants:domains:check")]
 async fn check_domains(
     /// Checks only this domain now, each tenant's claim to it.

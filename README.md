@@ -114,11 +114,7 @@ The domain answers only once its DNS proves it is the customer's: the command pr
 
 Until it is proven, adding a domain is only a claim. Several tenants may claim the same host, each with a token of its own, so a claim nobody proves keeps no one out: the first tenant whose record shows gets the host, and the other claims to it are dropped. A claim never proven is dropped after 72 hours; adding the domain again gives it a new token. Only TXT records of `_tenancy.<host>` count, or of the name its CNAME leads to; DNSSEC isn't checked, the system's resolver is trusted.
 
-`tenants:domains:check` looks at the DNS of the domains that are due. Schedule it centrally every few minutes, next to the application's own tasks:
-
-```rust,ignore
-schedule.command("tenants:domains:check").every_ten_minutes().without_overlapping();
-```
+`tenants:domains:check` looks at the DNS of the domains that are due. The provider schedules it every minute in the central scheduler, the application's own `schedule:work`, and each run checks only what is due; the tenants' schedulers don't run it.
 
 | Domain | Checked | Then |
 | --- | --- | --- |

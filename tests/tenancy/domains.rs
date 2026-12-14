@@ -474,3 +474,19 @@ async fn a_primary_host_changed_at_the_same_moment_asks_to_try_again(_app: Appli
     assert!(refused.to_string().contains("try again"), "{refused}");
     assert!(!domain("shop.zugleich.example").await.is_primary);
 }
+
+#[laravel::test(app = common::with_dns)]
+async fn the_central_scheduler_checks_the_domains(app: Application) {
+    app.command("schedule:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("tenants:domains:check");
+}
+
+#[laravel::test(app = common::tenant_seven)]
+async fn a_tenants_scheduler_leaves_the_domains_alone(app: Application) {
+    app.command("schedule:list")
+        .await
+        .assert_successful()
+        .assert_output_missing("tenants:domains:check");
+}

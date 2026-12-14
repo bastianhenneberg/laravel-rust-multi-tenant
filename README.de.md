@@ -114,11 +114,7 @@ Die Domain antwortet erst, wenn ihr DNS zeigt, dass sie dem Kunden gehört: Der 
 
 Bis zum Nachweis ist eine hinzugefügte Domain nur ein Anspruch. Mehrere Mandanten dürfen denselben Host beanspruchen, jeder mit eigenem Token; ein Anspruch, den niemand nachweist, sperrt also niemanden aus: Der erste Mandant, dessen Eintrag zu sehen ist, bekommt den Host, und die übrigen Ansprüche darauf fallen weg. Ein nie nachgewiesener Anspruch fällt nach 72 Stunden weg; wird die Domain erneut hinzugefügt, bekommt sie ein neues Token. Es zählen nur TXT-Einträge von `_tenancy.<host>` oder des Namens, auf den sein CNAME führt; DNSSEC wird nicht geprüft, dem Resolver des Systems wird vertraut.
 
-`tenants:domains:check` sieht im DNS der fälligen Domains nach. Planen Sie ihn zentral alle paar Minuten, neben den eigenen Aufgaben der Anwendung:
-
-```rust,ignore
-schedule.command("tenants:domains:check").every_ten_minutes().without_overlapping();
-```
+`tenants:domains:check` sieht im DNS der fälligen Domains nach. Der Provider plant ihn jede Minute im zentralen Planer ein, dem `schedule:work` der Anwendung, und jeder Lauf prüft nur, was fällig ist; die Planer der Mandanten führen ihn nicht aus.
 
 | Domain | Geprüft | Dann |
 | --- | --- | --- |

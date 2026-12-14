@@ -253,6 +253,12 @@ impl ServiceProvider for TenancyServiceProvider {
         framework_gaps::migration_sets::add_central(app, in_tenant_process);
         if !in_tenant_process {
             app.discover(env!("CARGO_CRATE_NAME"));
+            // Only the central scheduler: `tenants:schedule` runs the application's scheduler in each tenant's process
+            // too, which has neither the command nor the domains.
+            app.schedule()
+                .command("tenants:domains:check")
+                .every_minute()
+                .without_overlapping();
             framework_gaps::trusted_hosts::replace(app);
             app.middleware().prepend(identify::IdentifyTenant);
         }
