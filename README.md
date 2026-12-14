@@ -69,7 +69,7 @@ This makes the tenant `acme`, ready at `acme.<host of APP_URL>`, in order:
 
 When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is touched. The steps run in a task of their own, so a caller that stops waiting, as a job past its timeout, doesn't stop them halfway; two runs for one tenant never overlap. A process that is killed does stop them: its tenant stays `provisioning`, a new `tenants:create` for it says so, and `tenants:discard` removes it. A run holds a connection of the central pool for its lock and uses a second one, so the pool needs at least two (`DB_MAX_CONNECTIONS`). The lock is a transaction open for the whole run, migrations and setup command included: give the central connection a direct connection to PostgreSQL, not PgBouncer in transaction mode, and no `idle_in_transaction_session_timeout` for the application's role that a run could outlast. The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and the database's name has to stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server labels and the first label of each central host are reserved. The slug, the database and the role never change, which the table enforces.
 
-Making roles and databases takes rights the application must not have while it serves requests. They come with a connection of their own, on the central connection's server, which only the console and the central `queue:work` get:
+Making roles and databases takes rights the application must not have while it serves requests. They come with a connection of their own, on the central connection's server, which only the console and a worker of its own for the queue `tenancy` get (see 6.):
 
 ```sql
 CREATE ROLE tenancy_provisioner LOGIN CREATEDB CREATEROLE PASSWORD '...';
@@ -95,7 +95,7 @@ TenancyServiceProvider::new()
     .setup_command("tenant:setup")      // run in the new tenant's process, with --admin <email>
 ```
 
-The setup command is the application's: in the tenant's process it can make the first administrator's account without a password and mail them the link to their first password, which then points to the tenant's own host. Without a setup command, `--admin` is refused. A page that shouldn't wait dispatches `ProvisionTenant::new(NewTenant::new("acme", "Acme GmbH").admin(email))` to the central queue, which waits up to 30 minutes for it, or calls `create` directly.
+The setup command is the application's: in the tenant's process it can make the first administrator's account without a password and mail them the link to their first password, which then points to the tenant's own host. Without a setup command, `--admin` is refused. A page that shouldn't wait calls `create_queued(NewTenant::new("acme", "Acme GmbH").admin(email))`: the row and the subdomain come at once, still `provisioning`, and the rest in the job `ProvisionTenant` on the queue `tenancy`, which waits up to 30 minutes for it. A run of the job that fails keeps the row, with why in `Tenant::failure`, until `tenants:discard` or the console removes it.
 
 | Command | Does |
 | --- | --- |
@@ -103,6 +103,7 @@ The setup command is the application's: in the tenant's process it can make the 
 | `tenants:list` | Id, slug, name, status, primary host and database of each tenant, one left `provisioning` too |
 | `tenants:discard <slug>` | Removes a tenant left `provisioning`: its database if its role owns it, its role, and its row |
 | `tenants:suspend <slug>` / `tenants:activate <slug>` | Its hosts answer `503`, and no worker or scheduler runs for it / it answers again |
+| `tenants:delete <slug>` | Dumps a suspended tenant's database, then drops it with its role and rows (see 6.) |
 
 ## 5. A customer's own domain
 
@@ -161,6 +162,55 @@ A web server that gets certificates when a host is first asked for, as Caddy's `
 
 The application answers the question only when the web server itself asks: at a loopback address, from a loopback address, without forwarded headers. From anywhere else the path answers `404` as an unknown one does. The framework drops forwarded headers from a proxy it doesn't trust, so the application has to trust its web server on the same machine (`TRUSTED_PROXIES` with `127.0.0.1` and `::1`), as it does anyway to know its visitors' addresses. Past 20 questions a second (`.tls_asks_per_second(n)`) it answers `429`, which Caddy takes as no, so a client that tries many names at the web server can't flood the database. `ask` is a global option of Caddy: on one server, one application with tenants can get its certificates on demand.
 
+## 6. Deleting a tenant, and the worker that makes and deletes them
+
+```sh
+laravel tenants:suspend acme
+laravel tenants:delete acme        # asks for the slug again
+```
+
+Only a suspended tenant is deleted, and only once its slug is typed again. Its status becomes `deleting`, its hosts answer `404`, and then, in order: its database is dumped with `pg_dump --format=custom` into `storage/app/tenants/deleted/<slug>-<time>.dump` (a folder only the application's user may open, the file `0600`; `TenancyServiceProvider::keep_deleted_in` names another), then the database is dropped with its role, then its rows. When the dump fails, nothing is dropped: the tenant is suspended again, with why in `Tenant::failure`. Restore a dump with `pg_restore --create`; remove old dumps as your backups allow. `pg_dump` has to be on the `PATH`, of the server's major version or newer.
+
+Making and deleting a tenant from a page runs in the jobs `ProvisionTenant`, `DeleteTenant` and `DiscardTenant` on the queue `tenancy` (`QUEUE`). Give it a worker of its own, the only process besides the console with `TENANCY_PROVISION_DATABASE_URL`:
+
+```sh
+TENANCY_PROVISION_DATABASE_URL=... laravel queue:work --queue tenancy
+```
+
+The application's other workers leave that queue alone, and this one works no other: a tenant's job never runs where the provisioning URL is. A process that holds the URL marks itself not dumpable when it boots (`PR_SET_DUMPABLE`), so neither a process of the same user nor a child it starts can read its environment from `/proc/<pid>/environ`; run the worker as a service in a PID namespace of its own (systemd's `PrivatePIDs=yes`), so the application's other processes don't even see it.
+
+## 7. The console
+
+Pages and MCP tools to look after the tenants: list and find them, make one, suspend, activate and delete it, add a customer's domain, prove it, make it primary or remove it, and set what the application lets the console set for a tenant. Every change is noted to the application, such as for its audit log.
+
+```rust,ignore
+use laravel_rust_tenants::{TenantAction, TenantChange, TenantOperator, TenantSetting};
+
+impl TenantOperator for User {
+    async fn may_operate_tenants(&self) -> laravel::Result<bool> {
+        Ok(self.is_super_admin)
+    }
+
+    async fn noted(&self, change: TenantChange) -> laravel::Result<()> {
+        // `change.action.name()` is `tenants.created`, `tenants.suspended` and so on; `TenantAction::ALL` lists them.
+        Ok(())
+    }
+
+    // Optional: read and set in the tenant's scope, as on its own pages.
+    async fn tenant_settings(&self) -> laravel::Result<Vec<TenantSetting>> {
+        Ok(vec![TenantSetting::switch("billing", "app.modules.billing", Billing::is_on().await?)])
+    }
+}
+
+routing.web(|route| {
+    route.prefix("/super-admin").group(laravel_rust_tenants::routes::<User>);
+});
+```
+
+`routes` mounts `/tenants` and what changes a tenant below it. At a tenant's host and in a tenant's process they answer `404` before anything else runs, the login too; to someone `may_operate_tenants` says no to, `404` as well, before their input is read. A client that asks for JSON gets JSON. With the feature `ui` a browser gets the pages, built from the application's shadcn/ui components, which `laravel tenants:ui` writes into `resources/js` (`assert_ui_current` in a test of the application keeps them current), and after each change a toast in `flash.toast` whose message is a key of the package's wording, German and English. Making and deleting run on the worker of 6.; the pages follow it until it is done, and show why when it failed.
+
+With the feature `mcp`, `mcp::tools::<Holder>(area)` hands the same actions to laravel-rust-mcp-access as tools (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`, `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`), through the same functions, for the same people (`mcp::TenantHolder`): each asks `may_operate_tenants` before it reads its arguments, and in a tenant's scope the tools are switched off.
+
 ## No switch at run time
 
 Other packages of this family switch on and off while the application runs. This one doesn't: an application is built with tenants or without them, for example behind a Cargo feature of its own. Switching tenants off while it runs would change which database a request writes to, and a tenant's data would land in the central database.
@@ -217,14 +267,13 @@ Some of what tenants need, Laravel for Rust 0.3 doesn't offer yet. The package s
 - A tenant's connection keeps from the central URL only how to reach the server safely (`host`, `port`, `sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`; `?host=/run/postgresql` reaches it over its Unix socket), and none of the central connection's first statements (`init_sql`).
 - The role's password is encrypted with the application's key. After a new key, keep the old one in `APP_PREVIOUS_KEYS` until every tenant was saved again.
 - PostgreSQL only: a tenant is a database and a role on the central connection's server.
-- No command deletes a tenant yet. Until one exports its data first and waits before it drops anything, drop the database and the role by hand, then the tenant's row.
 - `tenants:work` works the queues named with `--queue` on the default queue connection. A job on another queue, or on another connection, doesn't run in a tenant's process.
 - A tenant's process needs the central connection as `DATABASE_URL`, not as typed options. Other connections the application names stay as configured, also in a tenant's process.
 - `Tenant::query()` itself runs on the connection that is the default where it is called; `Tenant::serving`, `Tenant::find_central` and `TenantDomain::find_by_host` always read the central database.
 
 ## Developing
 
-- `cargo test` needs PostgreSQL at `DATABASE_URL` as a user that may create databases and roles; the tests make a database and a role per tenant and drop them.
+- `cargo test` needs PostgreSQL at `DATABASE_URL` as a user that may create databases and roles; the tests make a database and a role per tenant and drop them. `pg_dump` and `pg_restore` of the server's major version have to be on the `PATH`. `cargo test --all-features` tests the pages and the MCP tools too.
 - `scripts/rust-like-ci.sh` runs CI's Rust job in Docker, `scripts/deny-like-ci.sh` its dependency check.
 
 ## License

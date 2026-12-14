@@ -16,7 +16,8 @@ pub(crate) const TLS_ASK: &str = "/tenancy/tls-ask";
 /// Finds the tenant at the request's host and runs the rest of the request as that tenant. The application's own hosts
 /// pass outside every tenant; any other host answers `404` before anything reads the request, the host check the
 /// framework's `TrustHosts` would make (see `framework_gaps::trusted_hosts`). A suspended tenant answers `503`, one
-/// still being made `404`. A tenant's host that isn't its primary one answers `308` to the same path there.
+/// still being made or being deleted `404`. A tenant's host that isn't its primary one answers `308` to the same path
+/// there.
 ///
 /// The first global middleware, where the framework's host check stood, so an unknown host is turned away before CORS
 /// or anything else answers it; the session, the authentication and every handler run inside the tenant's scope. It
@@ -44,6 +45,9 @@ impl Middleware for IdentifyTenant {
             }
             TenantStatus::Provisioning => {
                 return Err(laravel::abort(404).context(format!("the tenant `{}` is still being made", tenant.slug)));
+            }
+            TenantStatus::Deleting => {
+                return Err(laravel::abort(404).context(format!("the tenant `{}` is being deleted", tenant.slug)));
             }
         }
         if let Some(primary) = primary.filter(|primary| *primary != host) {

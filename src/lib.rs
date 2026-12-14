@@ -23,28 +23,46 @@
 
 mod commands;
 mod connection;
+mod deletion;
 mod domains;
 mod framework_gaps;
+pub mod http;
 mod identify;
+#[cfg(feature = "mcp")]
+pub mod mcp;
+pub(crate) mod operation;
+mod operator;
 mod provision;
+mod refusal;
 mod scope;
 mod settings;
 mod stores;
 mod tenant;
+#[cfg(feature = "ui")]
+mod ui;
 
 use std::ffi::OsString;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use laravel::auth::Authenticate;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
+use laravel::prelude::Router;
 
 pub use connection::{connection_name, forget};
-pub use domains::{DomainChecks, DomainLapsed, PROOF_LABEL, Verification};
-pub use provision::{NewTenant, ProvisionTenant, create, discard};
+pub use deletion::{DeleteTenant, delete, delete_queued};
+pub use domains::{CheckDomain, DomainChecks, DomainLapsed, PROOF_LABEL, Verification};
+pub use operation::{NewTenantInput, TenantFilter};
+pub use operator::{TenantAction, TenantChange, TenantChoice, TenantOperator, TenantSetting};
+pub use provision::{DiscardTenant, NewTenant, ProvisionTenant, QUEUE, create, create_queued, discard};
+pub use refusal::Refusal;
 pub use scope::{CurrentTenant, current, run};
 pub use tenant::{DomainKind, Tenant, TenantDomain, TenantStatus};
+#[cfg(feature = "ui")]
+pub use ui::assert_ui_current;
 
 use crate::settings::Settings;
 
@@ -63,6 +81,7 @@ pub struct TenancyServiceProvider {
     domain_checks: DomainChecks,
     nameservers: Vec<SocketAddr>,
     tls_asks_per_second: Option<u32>,
+    deleted_dumps: Option<PathBuf>,
     fault: OnceLock<String>,
 }
 
@@ -149,6 +168,14 @@ impl TenancyServiceProvider {
         self
     }
 
+    /// The folder a deleted tenant's database is dumped to before it is dropped, instead of
+    /// `storage/app/tenants/deleted`: one the application's user may write, kept as long as the dumps should be.
+    #[must_use]
+    pub fn keep_deleted_in(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.deleted_dumps = Some(folder.into());
+        self
+    }
+
     fn settings(&self, app: &Registrar) -> Settings {
         let config = app.config();
         let central = config.database.default.clone();
@@ -185,6 +212,10 @@ impl TenancyServiceProvider {
             tls_asks_per_second: self
                 .tls_asks_per_second
                 .unwrap_or(Settings::default().tls_asks_per_second),
+            deleted_dumps: self
+                .deleted_dumps
+                .clone()
+                .unwrap_or_else(|| config.app.storage_path("app/tenants/deleted")),
         }
     }
 
@@ -274,9 +305,44 @@ impl ServiceProvider for TenancyServiceProvider {
                 provision::refuse_in_tenant_process()?;
                 framework_gaps::tenant_processes::check_connection().await?;
             } else {
+                provision::keep_to_this_process()?;
                 framework_gaps::tenant_processes::mark_queued_jobs();
             }
             Ok(())
         }
     }
+}
+
+/// The console's routes, answered as JSON, and with the `ui` feature as pages to a browser.
+///
+/// `/tenants` (the list), `/tenants/create`, `/tenants/{tenant}` and what changes a tenant below it. Mount them among the
+/// application's web routes under the prefix it chooses. Who may use them, the application answers through
+/// [`TenantOperator::may_operate_tenants`]; to anyone else, at a tenant's host and in a tenant's process they answer
+/// `404`.
+///
+/// ```ignore
+/// routing.web(|route| {
+///     route.prefix("/super-admin").group(laravel_rust_tenants::routes::<User>);
+/// });
+/// ```
+pub fn routes<U: TenantOperator>(route: &mut Router) {
+    route
+        .prefix("/tenants")
+        .middleware(http::CentralOnly)
+        .middleware(Authenticate)
+        .middleware(http::MayOperate::<U>::new())
+        .group(|route| {
+            route.get("", http::index::<U>);
+            route.get("/create", http::create::<U>);
+            route.post("", http::store::<U>);
+            route.get("/{tenant}", http::show::<U>);
+            route.delete("/{tenant}", http::destroy::<U>);
+            route.post("/{tenant}/suspension", http::suspend::<U>);
+            route.delete("/{tenant}/suspension", http::activate::<U>);
+            route.post("/{tenant}/domains", http::add_domain::<U>);
+            route.delete("/{tenant}/domains/{domain}", http::remove_domain::<U>);
+            route.put("/{tenant}/domains/{domain}/primary", http::make_primary::<U>);
+            route.post("/{tenant}/domains/{domain}/checks", http::check_domain::<U>);
+            route.put("/{tenant}/settings/{setting}", http::change_setting::<U>);
+        });
 }

@@ -36,9 +36,42 @@ url = "2"
 # tokio. The tests' name server uses the `proto` it brings along.
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["system-config", "tokio"] }
 
+# serde_json (MIT/Apache-2.0) comes with the framework: the MCP tools read their arguments and answer as JSON values.
+# Only with the `mcp` feature.
+serde_json = { version = "1", optional = true }
+# ts-rs (MIT), as laravel-rust-audit, laravel-rust-monitor and the application's own page types: the types the console's
+# pages show, in TypeScript. Only with the `typescript` feature.
+ts-rs = { version = "12", optional = true }
+# The props of the pages as typed structs (MIT, ours, the companion of the framework's Inertia): `wayfinder:generate`
+# writes their TypeScript into the application. Only with the `ui` feature.
+laravel-rust-wayfinder = { version = "0.3.5", optional = true }
+# What the Laravel for Rust packages share (MIT, laravel-rust-support, with no dependency the framework doesn't bring):
+# `laravel tenants:ui` and `assert_ui_current`, as every package with pages. Only with the `ui` feature.
+laravel-rust-support = { version = "0.1.2", optional = true }
+# The sibling package for MCP (MIT): tokens, areas and the protocol, which the console's tools plug into rather than
+# speaking MCP themselves. Only with the `mcp` feature.
+laravel-rust-mcp-access = { version = "0.9.1", optional = true }
+
+[features]
+# The console's pages, which `laravel tenants:ui` writes into the application.
+ui = ["laravel-rust/inertia", "dep:laravel-rust-wayfinder", "dep:laravel-rust-support", "typescript"]
+# The types the console shows, in TypeScript.
+typescript = ["dep:ts-rs"]
+# The console's tools for MCP clients.
+mcp = ["dep:laravel-rust-mcp-access", "dep:serde_json"]
+
+# rustix (Apache-2.0 WITH LLVM-exception, MIT; the Bytecode Alliance's safe system calls) comes with the framework
+# through tempfile and cap-std: a process that holds the provisioning connection makes itself not dumpable, so no other
+# process of the same user, a tenant's child it starts included, reads its environment or memory in `/proc`. Neither
+# the standard library nor the framework offers `prctl`; rustix keeps the package free of `unsafe`.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+
 [dev-dependencies]
 # The test routes answer JSON, as the framework does.
 serde_json = "1"
+# The tokens the tests of the MCP tools sign in with, as an application issues them.
+laravel-rust-api-tokens = "0.6"
 # A folder of each test's own for the files its processes leave, which goes with the test.
 tempfile = "3"
 # With `redis`, so the tests see a Redis store refused.

@@ -1,0 +1,219 @@
+//! Who looks after the tenants, what of each tenant they may set, and what the application's log hears of it.
+
+use laravel::auth::Authenticatable;
+use serde::Serialize;
+
+use crate::settings::Settings;
+use crate::{Tenant, current};
+
+/// The application's user, whom the console asks whether they look after the tenants, and who is named for what they
+/// change.
+///
+/// ```ignore
+/// use laravel_rust_tenants::{TenantChange, TenantOperator};
+///
+/// impl TenantOperator for User {
+///     async fn may_operate_tenants(&self) -> laravel::Result<bool> {
+///         Ok(self.is_super_admin)
+///     }
+///
+///     async fn noted(&self, change: TenantChange) -> laravel::Result<()> {
+///         audit(Action::new(change.action.name()))
+///             .on(Subject::named("tenant", change.tenant_id.to_string()).labeled(change.name.clone()))
+///             .changed(change.field, change.old, change.new)
+///             .await
+///     }
+/// }
+/// ```
+pub trait TenantOperator: Authenticatable<Id = i64> + Send + Sync + 'static {
+    /// Whether they look after the tenants. Asked first on every page and tool, so that losing it takes effect at
+    /// once; to someone who may not, the console isn't there. Asked only at the application's own hosts: at a tenant's
+    /// host, and in a tenant's process, the console isn't there for anyone.
+    fn may_operate_tenants(&self) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    /// Notes a change they made, such as in the application's audit log, once it is made or, for making and deleting a
+    /// tenant, queued.
+    fn noted(&self, change: TenantChange) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// The settings of the tenant the console shows, read in the tenant's scope, such as its modules and its theme;
+    /// none unless the application says.
+    fn tenant_settings(&self) -> impl Future<Output = laravel::Result<Vec<TenantSetting>>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Sets the setting `name` of the tenant to `value`, in the tenant's scope: `true` when it was one of
+    /// [`tenant_settings`](Self::tenant_settings) and `value` one of its choices.
+    fn change_tenant_setting(&self, name: &str, value: &str) -> impl Future<Output = laravel::Result<bool>> + Send {
+        let _ = (name, value);
+        std::future::ready(Ok(false))
+    }
+}
+
+/// A change to a tenant someone made, as [`TenantOperator::noted`] hears of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TenantChange {
+    /// What happened.
+    pub action: TenantAction,
+    /// The tenant's id.
+    pub tenant_id: i64,
+    /// Its slug.
+    pub slug: String,
+    /// Its name.
+    pub name: String,
+    /// What changed, such as `status`, `domain` or a setting's name.
+    pub field: String,
+    /// What it was; none when it is new.
+    pub old: Option<String>,
+    /// What it is now; none when it is gone.
+    pub new: Option<String>,
+}
+
+impl TenantChange {
+    pub(crate) fn of(tenant: &Tenant, action: TenantAction, field: &str, old: Option<&str>, new: Option<&str>) -> Self {
+        Self {
+            action,
+            tenant_id: tenant.id,
+            slug: tenant.slug.clone(),
+            name: tenant.name.clone(),
+            field: field.to_owned(),
+            old: old.map(str::to_owned),
+            new: new.map(str::to_owned),
+        }
+    }
+}
+
+/// What happened to a tenant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TenantAction {
+    /// It is being made, on the central worker.
+    Created,
+    /// Its hosts answer `503` from now on.
+    Suspended,
+    /// Its hosts answer again.
+    Activated,
+    /// It is being deleted, on the central worker, after a dump of its database.
+    Deleted,
+    /// What a failed making left of it is being removed, on the central worker.
+    Discarded,
+    /// A customer's domain was added, to prove.
+    DomainAdded,
+    /// A domain was removed.
+    DomainRemoved,
+    /// Another host became its primary one.
+    DomainMadePrimary,
+    /// One of its [settings](TenantOperator::tenant_settings) changed.
+    SettingChanged,
+}
+
+impl TenantAction {
+    /// Every action, such as for the application to declare them to its log.
+    pub const ALL: [Self; 9] = [
+        Self::Created,
+        Self::Suspended,
+        Self::Activated,
+        Self::Deleted,
+        Self::Discarded,
+        Self::DomainAdded,
+        Self::DomainRemoved,
+        Self::DomainMadePrimary,
+        Self::SettingChanged,
+    ];
+
+    /// Its name, such as `tenants.suspended`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Created => "tenants.created",
+            Self::Suspended => "tenants.suspended",
+            Self::Activated => "tenants.activated",
+            Self::Deleted => "tenants.deleted",
+            Self::Discarded => "tenants.discarded",
+            Self::DomainAdded => "tenants.domain_added",
+            Self::DomainRemoved => "tenants.domain_removed",
+            Self::DomainMadePrimary => "tenants.domain_made_primary",
+            Self::SettingChanged => "tenants.setting_changed",
+        }
+    }
+}
+
+/// A setting of a tenant the console shows and sets, such as a module's switch or its theme.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS), ts(rename = "TenantSettingShown"))]
+#[non_exhaustive]
+pub struct TenantSetting {
+    /// Its name, which [`TenantOperator::change_tenant_setting`] gets back.
+    pub name: String,
+    /// What the console calls it: a key of the application's translations, or the text itself.
+    pub label: String,
+    /// The value it has now, one of `choices`.
+    pub value: String,
+    /// The values it may take.
+    pub choices: Vec<TenantChoice>,
+}
+
+impl TenantSetting {
+    /// The setting `name`, called `label`, now `value`, one of `choices`.
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        label: impl Into<String>,
+        value: impl Into<String>,
+        choices: Vec<TenantChoice>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            label: label.into(),
+            value: value.into(),
+            choices,
+        }
+    }
+
+    /// A switch, `on` or `off`.
+    #[must_use]
+    pub fn switch(name: impl Into<String>, label: impl Into<String>, on: bool) -> Self {
+        Self::new(
+            name,
+            label,
+            if on { "on" } else { "off" },
+            vec![
+                TenantChoice::new("on", "tenants.settings.on"),
+                TenantChoice::new("off", "tenants.settings.off"),
+            ],
+        )
+    }
+}
+
+/// A value a [`TenantSetting`] may take.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[non_exhaustive]
+pub struct TenantChoice {
+    /// The value.
+    pub value: String,
+    /// What the console calls it: a key of the application's translations, or the text itself.
+    pub label: String,
+}
+
+impl TenantChoice {
+    /// The value `value`, called `label`.
+    #[must_use]
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+        }
+    }
+}
+
+/// Goes on when `operator` looks after the tenants, at one of the application's own hosts in its own process; `404`
+/// otherwise, as if the console weren't there.
+pub(crate) async fn allowed(operator: &impl TenantOperator) -> laravel::Result<()> {
+    laravel::abort_unless(is_central().await? && operator.may_operate_tenants().await?, 404)
+}
+
+/// Whether this runs outside every tenant: in the application's own process, for one of its own hosts.
+pub(crate) async fn is_central() -> laravel::Result<bool> {
+    Ok(laravel::resolve::<Settings>().await?.process_tenant.is_none() && current().is_none())
+}

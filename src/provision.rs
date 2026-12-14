@@ -13,6 +13,7 @@ use laravel::db::{self, AssertSqlSafe, Connection, Transaction};
 use laravel::queue::{Queueable, job};
 
 use crate::framework_gaps::tenant_processes::tenant_process;
+use crate::refusal::{Refusal, Refused};
 use crate::scope::central;
 use crate::settings::Settings;
 use crate::{DomainKind, Tenant, TenantDomain, TenantStatus};
@@ -55,12 +56,7 @@ pub(crate) struct Provisioning {
 /// every tenant's role and database with it. The process is started without the variable, so it came from the
 /// application's `.env`, which every process of the application reads, or from the service it runs in.
 pub(crate) fn refuse_in_tenant_process() -> laravel::Result<()> {
-    let seen = laravel::config()
-        .section::<Provisioning>()
-        .url
-        .as_ref()
-        .is_some_and(|url| !url.is_empty());
-    if seen {
+    if holds_connection() {
         return Err(laravel::abort_with(
             500,
             format!(
@@ -70,6 +66,34 @@ pub(crate) fn refuse_in_tenant_process() -> laravel::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Keeps the provisioning connection to this process, when it holds one: it makes itself not dumpable, so no other
+/// process of the same user may read its environment or memory in `/proc` or trace it, the tenant's processes it starts
+/// for a new tenant's migrations and setup included. They run the application's code as the tenant, as the same user,
+/// and a service's own PID namespace doesn't part a process from its children. Only root, with `CAP_SYS_PTRACE`, still
+/// may. A program a process starts is dumpable again, and gets no provisioning connection.
+pub(crate) fn keep_to_this_process() -> laravel::Result<()> {
+    if !holds_connection() {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).map_err(|error| {
+        laravel::abort_with(
+            500,
+            format!("tenancy: the process holds `{PROVISION_URL}` but couldn't keep it from other processes: {error}"),
+        )
+    })?;
+    Ok(())
+}
+
+/// Whether this process sees the provisioning connection.
+fn holds_connection() -> bool {
+    laravel::config()
+        .section::<Provisioning>()
+        .url
+        .as_ref()
+        .is_some_and(|url| !url.is_empty())
 }
 
 /// What a new tenant is made from.
@@ -120,7 +144,7 @@ impl NewTenant {
 /// another server, or the central database, `postgres` or `template1` is still open to every role.
 pub async fn create(new: NewTenant) -> laravel::Result<Tenant> {
     let settings = laravel::resolve::<Settings>().await?;
-    let plan = Plan::check(&new, &settings)?;
+    let plan = Plan::check(&new, &settings)?.map_err(Refused::into_error)?;
     let provisioner = Provisioner::connect(&settings)?;
     provisioner.refuse_open_databases(&plan.central).await?;
     let Some(lock) = lock(&settings, &plan.name).await? else {
@@ -129,10 +153,81 @@ pub async fn create(new: NewTenant) -> laravel::Result<Tenant> {
             format!("tenant `{}` is being made right now", plan.slug),
         ));
     };
-    let tenant = Box::pin(plan.insert(&new)).await?;
+    let tenant = Box::pin(plan.insert(&new)).await?.map_err(Refused::into_error)?;
+    Box::pin(make(
+        plan,
+        provisioner,
+        lock,
+        tenant,
+        new.admin,
+        Settings::clone(&settings),
+        Failed::Remove,
+    ))
+    .await
+}
+
+/// The queue the central worker that holds `TENANCY_PROVISION_DATABASE_URL` works: [`ProvisionTenant`],
+/// [`DiscardTenant`] and [`DeleteTenant`](crate::DeleteTenant) go there, and nothing else of the package.
+pub const QUEUE: &str = "tenancy";
+
+/// Starts making a tenant, for a page or tool that doesn't wait for it.
+///
+/// Its row and subdomain come now, still being made, the rest as [`create`] does in [`ProvisionTenant`] on [`QUEUE`].
+/// A run that fails removes what it made but the row, which keeps why it failed in [`Tenant::failure`] until
+/// [`discard`] removes it.
+///
+/// # Errors
+///
+/// `422` when the slug, the name or the administrator can't be taken, or the slug or host is taken already; `500` when
+/// the central database can't be written or the job can't be queued.
+pub async fn create_queued(new: NewTenant) -> laravel::Result<Tenant> {
+    queue(new).await?.map_err(Refused::into_error)
+}
+
+/// [`create_queued`], with why something entered can't be taken apart from the other errors, for a form.
+pub(crate) async fn queue(new: NewTenant) -> laravel::Result<Result<Tenant, Refused>> {
+    let settings = laravel::resolve::<Settings>().await?;
+    let plan = match Plan::check(&new, &settings)? {
+        Ok(plan) => plan,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let tenant = match Box::pin(plan.insert(&new)).await? {
+        Ok(tenant) => tenant,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    ProvisionTenant {
+        tenant_id: tenant.id,
+        admin: new.admin,
+    }
+    .dispatch()
+    .await?;
+    Ok(Ok(tenant))
+}
+
+/// What a failed run does with the tenant's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failed {
+    /// Removes it, as nothing else of the tenant is left.
+    Remove,
+    /// Keeps it, still being made, so a page shows why it failed.
+    Keep,
+}
+
+/// Makes the tenant whose row `plan` inserted, under `lock`: everything after the row, then active. When a step fails,
+/// what was made is removed again, the row as `failed` says. The steps run in a task of their own: a caller that stops
+/// waiting, as a job past its timeout, doesn't stop them halfway.
+async fn make(
+    plan: Plan,
+    provisioner: Provisioner,
+    lock: Lock,
+    tenant: Tenant,
+    admin: Option<String>,
+    settings: Settings,
+    failed: Failed,
+) -> laravel::Result<Tenant> {
     let made = laravel::task::spawn(async move {
         let mut made = Made::default();
-        let built = Box::pin(plan.build(&provisioner, &tenant, &settings, &new, &mut made)).await;
+        let built = Box::pin(plan.build(&provisioner, &tenant, &settings, admin.as_deref(), &mut made)).await;
         match built {
             Ok(()) => {
                 lock.activate(tenant.id).await.map_err(|error| {
@@ -150,7 +245,7 @@ pub async fn create(new: NewTenant) -> laravel::Result<Tenant> {
             }
             Err(error) => Err(laravel::abort_with(
                 500,
-                match remove(&provisioner, lock, &plan.name, &plan.slug, tenant.id, &made).await {
+                match remove(&provisioner, lock, &plan.name, &plan.slug, tenant.id, &made, failed).await {
                     Ok(()) => format!("tenant `{}` wasn't made: {error}", plan.slug),
                     Err(left) => format!(
                         "tenant `{0}` wasn't made: {error}; {left}: once that is fixed, `tenants:discard {0}` removes \
@@ -208,14 +303,22 @@ pub async fn discard(slug: &str) -> laravel::Result<()> {
         role: provisioner.role_exists(&tenant.db_username).await?,
         database: provisioner.owns(&tenant.database, &tenant.db_username).await?,
     };
-    remove(&provisioner, lock, &tenant.database, &slug, tenant.id, &made)
-        .await
-        .map_err(|left| laravel::abort_with(500, format!("tenant `{slug}` wasn't discarded: {left}")))
+    remove(
+        &provisioner,
+        lock,
+        &tenant.database,
+        &slug,
+        tenant.id,
+        &made,
+        Failed::Remove,
+    )
+    .await
+    .map_err(|left| laravel::abort_with(500, format!("tenant `{slug}` wasn't discarded: {left}")))
 }
 
 /// A lock on the tenant named `name` while it is made or discarded, held by a transaction on the central connection:
 /// it ends with the transaction, or with the connection when its process is killed. `None` while another holds it.
-async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Lock>> {
+pub(crate) async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Lock>> {
     let mut transaction = db::connection(&settings.central)?.begin().await?;
     let key = literal(&format!("laravel-rust-tenants {name}"));
     let locked = transaction
@@ -229,26 +332,43 @@ async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Lock>> 
 
 /// The lock on a tenant, and the transaction that holds it. What a destructive step decides on is read in it, with the
 /// tenant's row locked as well, so nothing changes the tenant between the reading and the step.
-struct Lock(Transaction<'static>);
+pub(crate) struct Lock(Transaction<'static>);
 
 impl Lock {
     /// Whether the tenant is still `provisioning`; its row stays locked until the lock ends.
     async fn still_half_made(&mut self, id: i64) -> laravel::Result<bool> {
-        let status = self
+        self.still(id, TenantStatus::Provisioning).await
+    }
+
+    /// Whether the tenant still has `status`; its row stays locked until the lock ends.
+    pub(crate) async fn still(&mut self, id: i64, status: TenantStatus) -> laravel::Result<bool> {
+        let found = self
             .0
             .query(AssertSqlSafe(format!(
                 "SELECT status FROM tenants WHERE id = {id} FOR UPDATE"
             )))
             .scalar::<String>()
             .await?;
-        Ok(status.as_deref() == Some(TenantStatus::Provisioning.name()))
+        Ok(found.as_deref() == Some(status.name()))
+    }
+
+    /// Makes the tenant suspended again, with why its deleting failed, and ends the lock with it.
+    pub(crate) async fn suspend_again(mut self, id: i64, failure: &str) -> laravel::Result<()> {
+        let failure = literal(failure);
+        self.0
+            .query(AssertSqlSafe(format!(
+                "UPDATE tenants SET status = 'suspended', failure = {failure}, updated_at = now() WHERE id = {id}"
+            )))
+            .statement()
+            .await?;
+        self.0.commit().await
     }
 
     /// Makes the tenant active, and ends the lock with it.
     async fn activate(mut self, id: i64) -> laravel::Result<()> {
         self.0
             .query(AssertSqlSafe(format!(
-                "UPDATE tenants SET status = 'active', updated_at = now() WHERE id = {id}"
+                "UPDATE tenants SET status = 'active', failure = NULL, updated_at = now() WHERE id = {id}"
             )))
             .statement()
             .await?;
@@ -256,7 +376,7 @@ impl Lock {
     }
 
     /// Deletes the tenant's rows, and ends the lock with it.
-    async fn delete(mut self, id: i64) -> laravel::Result<()> {
+    pub(crate) async fn delete(mut self, id: i64) -> laravel::Result<()> {
         self.0
             .query(AssertSqlSafe(format!(
                 "DELETE FROM tenant_domains WHERE tenant_id = {id}; DELETE FROM tenants WHERE id = {id}"
@@ -266,7 +386,7 @@ impl Lock {
         self.0.commit().await
     }
 
-    async fn release(self) {
+    pub(crate) async fn release(self) {
         let _ = self.0.rollback().await;
     }
 }
@@ -284,17 +404,15 @@ struct Plan {
 }
 
 impl Plan {
-    fn check(new: &NewTenant, settings: &Settings) -> laravel::Result<Self> {
+    /// The plan for `new`, or why something entered can't be taken; an error when the application isn't set up for it.
+    fn check(new: &NewTenant, settings: &Settings) -> laravel::Result<Result<Self, Refused>> {
         let slug = new.slug.trim().to_ascii_lowercase();
         if let Some(fault) = slug_fault(&slug, settings) {
-            return Err(laravel::abort_with(422, format!("the slug `{slug}` {fault}")));
+            return Ok(Err(Refused::new(fault, slug)));
         }
         let name = new.name.trim();
         if name.is_empty() || name.chars().count() > NAME_AT_MOST {
-            return Err(laravel::abort_with(
-                422,
-                format!("a tenant needs a name of 1 to {NAME_AT_MOST} characters"),
-            ));
+            return Ok(Err(Refused::new(Refusal::NameLength, name)));
         }
         if let Some(admin) = &new.admin {
             if settings.setup_command.is_none() {
@@ -304,10 +422,7 @@ impl Plan {
                 ));
             }
             if !is_address(admin) {
-                return Err(laravel::abort_with(
-                    422,
-                    format!("`{admin}` isn't an email address for the first administrator"),
-                ));
+                return Ok(Err(Refused::new(Refusal::AdminAddress, admin.as_str())));
             }
         }
         let Some(base) = settings.subdomain_base.as_deref() else {
@@ -319,26 +434,35 @@ impl Plan {
         let central = central_database(settings)?;
         let database = format!("{central}_{}", slug.replace('-', "_"));
         if database.len() > IDENTIFIER_AT_MOST {
-            return Err(laravel::abort_with(
-                422,
-                format!(
-                    "the database `{database}` would be longer than PostgreSQL's {IDENTIFIER_AT_MOST} bytes: choose \
-                     a shorter slug"
-                ),
-            ));
+            return Ok(Err(Refused::new(Refusal::SlugTooLong, slug)));
         }
-        Ok(Self {
+        Ok(Ok(Self {
             host: format!("{slug}.{base}"),
             slug,
             central,
             name: database,
+            setup: settings.setup_command.clone(),
+        }))
+    }
+
+    /// The plan of a tenant whose row is there, from its row and subdomain.
+    async fn of(tenant: &Tenant, settings: &Settings) -> laravel::Result<Self> {
+        let host = tenant
+            .primary_host()
+            .await?
+            .ok_or_else(|| laravel::abort_with(500, format!("tenant `{}` has no subdomain", tenant.slug)))?;
+        Ok(Self {
+            slug: tenant.slug.clone(),
+            host,
+            central: central_database(settings)?,
+            name: tenant.database.clone(),
             setup: settings.setup_command.clone(),
         })
     }
 
     /// The tenant's row and subdomain, still being made. A tenant with the same slug, host, database or role stops it
     /// here, before anything else is made.
-    async fn insert(&self, new: &NewTenant) -> laravel::Result<Tenant> {
+    async fn insert(&self, new: &NewTenant) -> laravel::Result<Result<Tenant, Refused>> {
         let password = laravel::str::random(32);
         let row = (
             self.slug.clone(),
@@ -372,25 +496,21 @@ impl Plan {
         }))
         .await;
         match inserted {
-            Ok(tenant) => Ok(tenant),
-            Err(error) if db::is_unique_violation(&error) => Err(self.taken().await),
+            Ok(tenant) => Ok(Ok(tenant)),
+            Err(error) if db::is_unique_violation(&error) => Ok(Err(self.taken().await)),
             Err(error) => Err(error),
         }
     }
 
     /// Why the slug is taken: by a tenant, or by one a stopped run left half made.
-    async fn taken(&self) -> laravel::Error {
+    async fn taken(&self) -> Refused {
         let slug = self.slug.clone();
         let existing = central(async move { Tenant::query().filter(Tenant::slug.eq(slug)).first().await }).await;
         match existing {
-            Ok(Some(tenant)) if tenant.status == TenantStatus::Provisioning => laravel::abort_with(
-                422,
-                format!(
-                    "tenant `{0}` was left half made by a run that stopped: `tenants:discard {0}` removes it",
-                    self.slug
-                ),
-            ),
-            _ => laravel::abort_with(422, format!("a tenant with the slug `{}` exists already", self.slug)),
+            Ok(Some(tenant)) if tenant.status == TenantStatus::Provisioning => {
+                Refused::new(Refusal::SlugHalfMade, self.slug.as_str())
+            }
+            _ => Refused::new(Refusal::SlugTaken, self.slug.as_str()),
         }
     }
 
@@ -400,7 +520,7 @@ impl Plan {
         provisioner: &Provisioner,
         tenant: &Tenant,
         settings: &Settings,
-        new: &NewTenant,
+        admin: Option<&str>,
         made: &mut Made,
     ) -> laravel::Result<()> {
         let role = quote(&self.name);
@@ -433,8 +553,8 @@ impl Plan {
         .map_err(|reason| laravel::abort_with(500, failed("its migrations failed", reason)))?;
         if let Some(setup) = &self.setup {
             let mut arguments = vec![setup.as_str(), "--no-interaction"];
-            if let Some(email) = &new.admin {
-                arguments.extend(["--admin", email.as_str()]);
+            if let Some(email) = admin {
+                arguments.extend(["--admin", email]);
             }
             run_in_tenant(tenant, settings, &arguments, &self.host)
                 .await
@@ -485,6 +605,7 @@ async fn remove(
     slug: &str,
     id: i64,
     made: &Made,
+    failed: Failed,
 ) -> Result<(), String> {
     match lock.still_half_made(id).await {
         Ok(true) => {}
@@ -521,31 +642,35 @@ async fn remove(
         lock.release().await;
         return Err(format!("{} could not be removed", left.join(" and ")));
     }
+    if failed == Failed::Keep {
+        lock.release().await;
+        return Ok(());
+    }
     lock.delete(id)
         .await
         .map_err(|error| format!("the row of tenant `{slug}` could not be removed: {error}"))
 }
 
 /// Why `slug` can't be a tenant's subdomain label, if it can't.
-fn slug_fault(slug: &str, settings: &Settings) -> Option<String> {
+fn slug_fault(slug: &str, settings: &Settings) -> Option<Refusal> {
     if slug.is_empty() || slug.len() > SLUG_AT_MOST {
-        return Some(format!("needs 1 to {SLUG_AT_MOST} characters"));
+        return Some(Refusal::SlugLength);
     }
     if !slug
         .bytes()
         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     {
-        return Some("may hold only a to z, 0 to 9 and `-`".to_owned());
+        return Some(Refusal::SlugCharacters);
     }
     if slug.starts_with('-') || slug.ends_with('-') || slug.get(2..4) == Some("--") {
-        return Some("can't start or end with `-`, or have `--` as its third and fourth characters".to_owned());
+        return Some(Refusal::SlugHyphens);
     }
     let central_labels = settings.central_hosts.iter().filter_map(|host| host.split('.').next());
     if RESERVED.contains(&slug)
         || settings.reserved.iter().any(|reserved| reserved == slug)
         || central_labels.into_iter().any(|label| label == slug)
     {
-        return Some("is reserved".to_owned());
+        return Some(Refusal::SlugReserved);
     }
     None
 }
@@ -578,7 +703,7 @@ fn central_database(settings: &Settings) -> laravel::Result<String> {
 }
 
 /// The connection that makes roles and databases, `TENANCY_PROVISION_DATABASE_URL`; closed when it is dropped.
-struct Provisioner(Connection);
+pub(crate) struct Provisioner(Connection);
 
 impl Drop for Provisioner {
     fn drop(&mut self) {
@@ -588,7 +713,7 @@ impl Drop for Provisioner {
 
 impl Provisioner {
     /// The provisioning connection, on the central connection's server.
-    fn connect(settings: &Settings) -> laravel::Result<Self> {
+    pub(crate) fn connect(settings: &Settings) -> laravel::Result<Self> {
         let Some(url) = laravel::config()
             .section::<Provisioning>()
             .url
@@ -670,7 +795,7 @@ impl Provisioner {
 
     /// Runs one statement that can't run in a transaction, as `CREATE DATABASE`; why it failed, in the database's
     /// words only: the framework's message names the statement, and one holds the role's password verifier.
-    async fn step(&self, statement: String) -> Result<(), String> {
+    pub(crate) async fn step(&self, statement: String) -> Result<(), String> {
         match self.0.query(AssertSqlSafe(statement)).unprepared().await {
             Ok(_) => Ok(()),
             Err(error) => Err(error
@@ -723,7 +848,7 @@ fn server_of(source: &Source) -> Option<Server> {
 }
 
 /// `name` as a quoted PostgreSQL identifier.
-fn quote(name: &str) -> String {
+pub(crate) fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
@@ -748,43 +873,116 @@ async fn run_in_tenant(
     }
 }
 
-/// Makes a tenant on the central worker, as [`create`] does; for a page that shouldn't wait for it.
+/// Makes the tenant [`create_queued`] started, on the central worker that works [`QUEUE`].
 #[derive(Debug, Queueable)]
 #[non_exhaustive]
 pub struct ProvisionTenant {
-    /// Its subdomain label.
-    pub slug: String,
-    /// Its name.
-    pub name: String,
+    /// The tenant, still being made.
+    pub tenant_id: i64,
     /// The address of its first administrator.
     pub admin: Option<String>,
 }
 
+// Once: a failure removed what it made, and the next try would only fail the same way. Long enough for an
+// application's migrations and setup; past it the worker stops waiting, and the steps still end on their own.
+#[job(tries = 1, timeout = 30.minutes(), queue = "tenancy")]
 impl ProvisionTenant {
-    /// The job for `tenant`.
-    #[must_use]
-    pub fn new(tenant: NewTenant) -> Self {
-        Self {
-            slug: tenant.slug,
-            name: tenant.name,
-            admin: tenant.admin,
+    async fn handle(self) -> laravel::Result<()> {
+        let made = Box::pin(provision(self.tenant_id, self.admin)).await;
+        if let Err(error) = &made {
+            note_failure(self.tenant_id, TenantStatus::Provisioning, &error.to_string()).await?;
         }
+        made
     }
 }
 
-// Once: a failure removed what it made, and the next try would only fail the same way. Long enough for an
-// application's migrations and setup; past it the worker stops waiting, and the steps still end on their own.
-#[job(tries = 1, timeout = 30.minutes())]
-impl ProvisionTenant {
-    async fn handle(self) -> laravel::Result<()> {
-        Box::pin(create(NewTenant {
-            slug: self.slug,
-            name: self.name,
-            admin: self.admin,
-        }))
-        .await?;
-        Ok(())
+/// Makes the tenant `id` whose row is there, still being made; nothing when it is gone or no longer being made.
+async fn provision(id: i64, admin: Option<String>) -> laravel::Result<()> {
+    let settings = laravel::resolve::<Settings>().await?;
+    let Some(tenant) = Tenant::find_central(id).await? else {
+        return Ok(());
+    };
+    if tenant.status != TenantStatus::Provisioning {
+        return Ok(());
     }
+    let plan = Plan::of(&tenant, &settings).await?;
+    let provisioner = Provisioner::connect(&settings)?;
+    provisioner.refuse_open_databases(&plan.central).await?;
+    let Some(mut lock) = lock(&settings, &plan.name).await? else {
+        return Err(laravel::abort_with(
+            422,
+            format!("tenant `{}` is being made right now", plan.slug),
+        ));
+    };
+    if !lock.still_half_made(id).await? {
+        lock.release().await;
+        return Ok(());
+    }
+    Box::pin(make(
+        plan,
+        provisioner,
+        lock,
+        tenant,
+        admin,
+        Settings::clone(&settings),
+        Failed::Keep,
+    ))
+    .await?;
+    Ok(())
+}
+
+/// Starts removing what a failed making left of `tenant`, as [`discard`] does, in [`DiscardTenant`] on [`QUEUE`].
+///
+/// # Errors
+///
+/// `422` when the tenant isn't being made, or no making of it failed; `500` when the job can't be queued.
+pub(crate) async fn discard_queued(tenant: &Tenant) -> laravel::Result<()> {
+    if tenant.status != TenantStatus::Provisioning || tenant.failure.is_none() {
+        return Err(laravel::abort_with(
+            422,
+            format!("tenant `{}` is discarded only once its making failed", tenant.slug),
+        ));
+    }
+    DiscardTenant { tenant_id: tenant.id }.dispatch().await?;
+    Ok(())
+}
+
+/// Removes what a failed making left of a tenant, on the central worker that works [`QUEUE`].
+#[derive(Debug, Queueable)]
+#[non_exhaustive]
+pub struct DiscardTenant {
+    /// The tenant, still being made.
+    pub tenant_id: i64,
+}
+
+#[job(tries = 1, timeout = 10.minutes(), queue = "tenancy")]
+impl DiscardTenant {
+    async fn handle(self) -> laravel::Result<()> {
+        let Some(tenant) = Tenant::find_central(self.tenant_id).await? else {
+            return Ok(());
+        };
+        if tenant.status != TenantStatus::Provisioning {
+            return Ok(());
+        }
+        let discarded = Box::pin(discard(&tenant.slug)).await;
+        if let Err(error) = &discarded {
+            note_failure(tenant.id, TenantStatus::Provisioning, &error.to_string()).await?;
+        }
+        discarded
+    }
+}
+
+/// Notes on the tenant `id` why the work on it failed, while it still has `status`.
+pub(crate) async fn note_failure(id: i64, status: TenantStatus, failure: &str) -> laravel::Result<()> {
+    let status = status.name();
+    let failure = failure.to_owned();
+    central(async move {
+        db::query!("UPDATE tenants SET failure = {failure}, updated_at = now() WHERE id = {id} AND status = {status}")
+            .update()
+            .await
+    })
+    .await?;
+    Ok(())
 }
 
 /// Makes a tenant: its subdomain, a role and a database of its own, the application's migrations and its setup.
@@ -881,12 +1079,17 @@ mod tests {
             ..settings()
         };
 
-        let fits = Plan::check(&NewTenant::new("a".repeat(22), "Fits"), &settings).unwrap();
-        let refused = Plan::check(&NewTenant::new("a".repeat(23), "Too long"), &settings).unwrap_err();
+        let fits = Plan::check(&NewTenant::new("a".repeat(22), "Fits"), &settings)
+            .unwrap()
+            .unwrap();
+        let refused = Plan::check(&NewTenant::new("a".repeat(23), "Too long"), &settings)
+            .unwrap()
+            .unwrap_err();
 
         assert_eq!(fits.name.len(), 63);
         assert_eq!(fits.host, format!("{}.example.com", "a".repeat(22)));
-        assert!(refused.to_string().contains("63 bytes"), "{refused}");
+        assert_eq!(refused.0, Refusal::SlugTooLong);
+        assert!(refused.into_error().to_string().contains("63 bytes"));
     }
 
     #[test]
@@ -896,7 +1099,7 @@ mod tests {
             ..Settings::default()
         };
 
-        assert_eq!(slug_fault("app", &settings).as_deref(), Some("is reserved"));
+        assert_eq!(slug_fault("app", &settings), Some(Refusal::SlugReserved));
         assert_eq!(slug_fault("apps", &settings), None);
     }
 

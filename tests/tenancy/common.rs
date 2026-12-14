@@ -154,6 +154,16 @@ pub fn with_provisioning_at(url: &str) -> Application {
         .create()
 }
 
+/// [`with_provisioning`] whose deleted tenants are dumped into [`dumps`].
+pub fn with_deleting() -> Application {
+    processes_app("", |provider| provisioning(provider).keep_deleted_in(dumps())).create()
+}
+
+/// The folder the tenants of [`with_deleting`] are dumped into, one for each test program.
+pub fn dumps() -> PathBuf {
+    std::env::temp_dir().join(format!("tenancy-test-{}-dumps", std::process::id()))
+}
+
 fn provisioning(provider: TenancyServiceProvider) -> TenancyServiceProvider {
     provider.setup_command("tenant:setup").subdomains_of("tenants.test")
 }

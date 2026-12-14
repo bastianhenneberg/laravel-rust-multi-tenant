@@ -69,7 +69,7 @@ Das legt den Mandanten `acme` an, erreichbar unter `acme.<Host aus APP_URL>`, in
 
 Scheitert ein Schritt, wird wieder gelöscht, was dieser Lauf angelegt hat, und die Meldung nennt den Schritt; was ein Lauf nicht angelegt hat, bleibt unberührt. Die Schritte laufen in einer eigenen Aufgabe: Ein Aufrufer, der nicht mehr wartet, etwa ein Job nach seiner Zeitgrenze, hält sie nicht auf halbem Weg an, und zwei Läufe für einen Mandanten überschneiden sich nie. Ein beendeter Prozess hält sie an: Sein Mandant bleibt auf `provisioning`, ein neues `tenants:create` für ihn sagt das, und `tenants:discard` löscht ihn. Ein Lauf hält für seine Sperre eine Verbindung des zentralen Pools und braucht eine zweite; der Pool braucht also mindestens zwei (`DB_MAX_CONNECTIONS`). Die Sperre ist eine Transaktion, die den ganzen Lauf offen bleibt, Migrationen und Setup-Befehl eingeschlossen: Die zentrale Verbindung geht direkt zu PostgreSQL, nicht über PgBouncer im Transaktionsmodus, und die Rolle der Anwendung hat kein `idle_in_transaction_session_timeout`, das ein Lauf überdauern könnte. Der Slug ist ein DNS-Label aus 1 bis 30 Zeichen, a bis z, 0 bis 9 und `-`, und der Name der Datenbank muss in die 63 Byte von PostgreSQL passen; `www`, `admin`, `api`, die üblichen Labels für Mail- und Nameserver und das erste Label jedes zentralen Hosts sind vergeben. Slug, Datenbank und Rolle ändern sich nie; das erzwingt die Tabelle.
 
-Rollen und Datenbanken anzulegen braucht Rechte, die die Anwendung nicht haben darf, während sie Anfragen beantwortet. Sie kommen mit einer eigenen Verbindung, auf dem Server der zentralen Verbindung, die nur die Konsole und das zentrale `queue:work` bekommen:
+Rollen und Datenbanken anzulegen braucht Rechte, die die Anwendung nicht haben darf, während sie Anfragen beantwortet. Sie kommen mit einer eigenen Verbindung, auf dem Server der zentralen Verbindung, die nur die Konsole und ein eigener Worker für die Queue `tenancy` bekommen (siehe 6.):
 
 ```sql
 CREATE ROLE tenancy_provisioner LOGIN CREATEDB CREATEROLE PASSWORD '...';
@@ -95,7 +95,7 @@ TenancyServiceProvider::new()
     .setup_command("tenant:setup")      // läuft im Prozess des neuen Mandanten, mit --admin <E-Mail>
 ```
 
-Der Einrichtungsbefehl gehört der Anwendung: Im Prozess des Mandanten kann er das Konto des ersten Administrators ohne Passwort anlegen und ihm den Link zum ersten Passwort schicken, der dann auf den eigenen Host des Mandanten zeigt. Ohne Einrichtungsbefehl wird `--admin` abgelehnt. Eine Seite, die nicht warten soll, schickt `ProvisionTenant::new(NewTenant::new("acme", "Acme GmbH").admin(email))` an die zentrale Queue, die bis zu 30 Minuten darauf wartet, oder ruft `create` direkt auf.
+Der Einrichtungsbefehl gehört der Anwendung: Im Prozess des Mandanten kann er das Konto des ersten Administrators ohne Passwort anlegen und ihm den Link zum ersten Passwort schicken, der dann auf den eigenen Host des Mandanten zeigt. Ohne Einrichtungsbefehl wird `--admin` abgelehnt. Eine Seite, die nicht warten soll, ruft `create_queued(NewTenant::new("acme", "Acme GmbH").admin(email))` auf: Zeile und Subdomain kommen sofort, noch `provisioning`, der Rest im Job `ProvisionTenant` auf der Queue `tenancy`, die bis zu 30 Minuten darauf wartet. Schlägt ein Lauf des Jobs fehl, bleibt die Zeile, mit dem Grund in `Tenant::failure`, bis `tenants:discard` oder die Konsole sie entfernt.
 
 | Befehl | Tut |
 | --- | --- |
@@ -103,6 +103,7 @@ Der Einrichtungsbefehl gehört der Anwendung: Im Prozess des Mandanten kann er d
 | `tenants:list` | Id, Slug, Name, Status, primärer Host und Datenbank jedes Mandanten, auch eines, das auf `provisioning` steht |
 | `tenants:discard <slug>` | Löscht einen Mandanten, der auf `provisioning` stehen blieb: seine Datenbank, wenn sie seiner Rolle gehört, seine Rolle und seine Zeile |
 | `tenants:suspend <slug>` / `tenants:activate <slug>` | Seine Hosts antworten `503`, und kein Worker oder Planer läuft für ihn / er antwortet wieder |
+| `tenants:delete <slug>` | Sichert die Datenbank eines gesperrten Mandanten, löscht sie dann mit Rolle und Zeilen (siehe 6.) |
 
 ## 5. Eigene Domain eines Kunden
 
@@ -161,6 +162,55 @@ Ein Webserver, der Zertifikate holt, wenn ein Host zum ersten Mal aufgerufen wir
 
 Die Anwendung beantwortet die Frage nur, wenn der Webserver selbst fragt: an eine Loopback-Adresse, von einer Loopback-Adresse, ohne Forwarded-Header. Von überall sonst antwortet der Pfad `404` wie ein unbekannter. Das Framework verwirft die Forwarded-Header eines Proxys, dem es nicht vertraut; die Anwendung muss ihrem Webserver auf derselben Maschine also vertrauen (`TRUSTED_PROXIES` mit `127.0.0.1` und `::1`), wie sie es ohnehin tut, um die Adressen ihrer Besucher zu kennen. Über 20 Fragen je Sekunde (`.tls_asks_per_second(n)`) antwortet sie `429`, was Caddy als Nein nimmt; wer am Webserver viele Namen durchprobiert, überlastet also nicht die Datenbank. `ask` ist eine globale Option von Caddy: Auf einem Server kann eine Anwendung mit Mandanten ihre Zertifikate auf Abruf holen.
 
+## 6. Einen Mandanten löschen, und der Worker, der sie anlegt und löscht
+
+```sh
+laravel tenants:suspend acme
+laravel tenants:delete acme        # fragt noch einmal nach dem Kürzel
+```
+
+Gelöscht wird nur ein gesperrter Mandant, und erst, wenn sein Kürzel noch einmal eingegeben ist. Sein Status wird `deleting`, seine Hosts antworten `404`, und dann, der Reihe nach: Seine Datenbank wird mit `pg_dump --format=custom` nach `storage/app/tenants/deleted/<slug>-<zeit>.dump` gesichert (ein Ordner, den nur der Benutzer der Anwendung öffnen darf, die Datei `0600`; `TenancyServiceProvider::keep_deleted_in` nennt einen anderen), dann wird die Datenbank mit ihrer Rolle gelöscht, dann seine Zeilen. Scheitert die Sicherung, wird nichts gelöscht: Der Mandant ist wieder gesperrt, mit dem Grund in `Tenant::failure`. Eine Sicherung stellt `pg_restore --create` wieder her; alte Sicherungen entfernen, wie es die Backups erlauben. `pg_dump` muss im `PATH` liegen, in der Hauptversion des Servers oder neuer.
+
+Anlegen und Löschen von einer Seite aus laufen in den Jobs `ProvisionTenant`, `DeleteTenant` und `DiscardTenant` auf der Queue `tenancy` (`QUEUE`). Sie bekommt einen eigenen Worker, außer der Konsole den einzigen Prozess mit `TENANCY_PROVISION_DATABASE_URL`:
+
+```sh
+TENANCY_PROVISION_DATABASE_URL=... laravel queue:work --queue tenancy
+```
+
+Die anderen Worker der Anwendung lassen diese Queue in Ruhe, und dieser bedient keine andere: Ein Job eines Mandanten läuft nie dort, wo die Provisioning-URL ist. Ein Prozess, der die URL hält, macht sich beim Booten nicht dumpbar (`PR_SET_DUMPABLE`), sodass weder ein Prozess desselben Benutzers noch ein Kind, das er startet, seine Umgebung aus `/proc/<pid>/environ` lesen kann; den Worker als Dienst in einem eigenen PID-Namensraum laufen lassen (systemds `PrivatePIDs=yes`), damit die anderen Prozesse der Anwendung ihn nicht einmal sehen.
+
+## 7. Die Konsole
+
+Seiten und MCP-Werkzeuge, um die Mandanten zu betreuen: sie auflisten und finden, einen anlegen, sperren, aktivieren und löschen, eine Domain eines Kunden hinzufügen, belegen lassen, zur Hauptdomain machen oder entfernen, und einstellen, was die Anwendung der Konsole für einen Mandanten einstellen lässt. Jede Änderung wird der Anwendung gemeldet, etwa für ihr Änderungsprotokoll.
+
+```rust,ignore
+use laravel_rust_tenants::{TenantAction, TenantChange, TenantOperator, TenantSetting};
+
+impl TenantOperator for User {
+    async fn may_operate_tenants(&self) -> laravel::Result<bool> {
+        Ok(self.is_super_admin)
+    }
+
+    async fn noted(&self, change: TenantChange) -> laravel::Result<()> {
+        // `change.action.name()` ist `tenants.created`, `tenants.suspended` und so weiter; `TenantAction::ALL` listet sie.
+        Ok(())
+    }
+
+    // Freiwillig: im Bereich des Mandanten gelesen und gesetzt, wie auf seinen eigenen Seiten.
+    async fn tenant_settings(&self) -> laravel::Result<Vec<TenantSetting>> {
+        Ok(vec![TenantSetting::switch("billing", "app.modules.billing", Billing::is_on().await?)])
+    }
+}
+
+routing.web(|route| {
+    route.prefix("/super-admin").group(laravel_rust_tenants::routes::<User>);
+});
+```
+
+`routes` hängt `/tenants` ein und darunter, was einen Mandanten ändert. Am Host eines Mandanten und im Prozess eines Mandanten antworten sie `404`, bevor irgendetwas anderes läuft, auch die Anmeldung; wem `may_operate_tenants` nein sagt, ebenfalls `404`, bevor seine Eingabe gelesen wird. Ein Client, der JSON verlangt, bekommt JSON. Mit dem Feature `ui` bekommt ein Browser die Seiten, gebaut aus den shadcn/ui-Komponenten der Anwendung, die `laravel tenants:ui` nach `resources/js` schreibt (`assert_ui_current` in einem Test der Anwendung hält sie aktuell), und nach jeder Änderung einen Toast in `flash.toast`, dessen Text ein Schlüssel des Wortlauts des Pakets ist, Deutsch und Englisch. Anlegen und Löschen laufen auf dem Worker aus 6.; die Seiten verfolgen ihn, bis er fertig ist, und zeigen den Grund, wenn er scheiterte.
+
+Mit dem Feature `mcp` übergibt `mcp::tools::<Holder>(area)` dieselben Aktionen als Werkzeuge an laravel-rust-mcp-access (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`, `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`), über dieselben Funktionen, für dieselben Menschen (`mcp::TenantHolder`): Jedes fragt `may_operate_tenants`, bevor es seine Argumente liest, und im Bereich eines Mandanten sind die Werkzeuge abgeschaltet.
+
 ## Kein Schalter zur Laufzeit
 
 Andere Pakete dieser Reihe lassen sich im laufenden Betrieb an- und ausschalten. Dieses nicht: Eine Anwendung wird mit Mandanten gebaut oder ohne, etwa hinter einem eigenen Cargo-Feature. Mandanten im laufenden Betrieb auszuschalten würde ändern, in welche Datenbank eine Anfrage schreibt, und die Daten eines Mandanten landeten in der zentralen Datenbank.
@@ -217,14 +267,13 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 - Die Verbindung eines Mandanten übernimmt aus der zentralen URL nur, wie der Server sicher zu erreichen ist (`host`, `port`, `sslmode`, `sslrootcert`, `application_name`, `statement_cache_capacity`; `?host=/run/postgresql` erreicht ihn über seinen Unix-Socket), und keine der ersten Anweisungen der zentralen Verbindung (`init_sql`).
 - Das Passwort der Rolle ist mit dem Schlüssel der Anwendung verschlüsselt. Nach einem neuen Schlüssel den alten in `APP_PREVIOUS_KEYS` behalten, bis jeder Mandant neu gespeichert ist.
 - Nur PostgreSQL: Ein Mandant ist eine Datenbank und eine Rolle auf dem Server der zentralen Verbindung.
-- Noch löscht kein Befehl einen Mandanten. Bis einer erst seine Daten exportiert und wartet, bevor er etwas löscht: Datenbank und Rolle von Hand löschen, dann die Zeile des Mandanten.
 - `tenants:work` bedient die mit `--queue` genannten Queues der Standard-Queue-Verbindung. Ein Job auf einer anderen Queue oder Verbindung läuft in keinem Prozess eines Mandanten.
 - Der Prozess eines Mandanten braucht die zentrale Verbindung als `DATABASE_URL`, nicht als getypte Optionen. Andere Verbindungen, die die Anwendung benennt, bleiben wie konfiguriert, auch im Prozess eines Mandanten.
 - `Tenant::query()` selbst läuft auf der Verbindung, die dort Standard ist, wo es aufgerufen wird; `Tenant::serving`, `Tenant::find_central` und `TenantDomain::find_by_host` lesen immer die zentrale Datenbank.
 
 ## Entwickeln
 
-- `cargo test` braucht PostgreSQL unter `DATABASE_URL` mit einem Benutzer, der Datenbanken und Rollen anlegen darf; die Tests legen je Mandant eine Datenbank und eine Rolle an und löschen sie wieder.
+- `cargo test` braucht PostgreSQL unter `DATABASE_URL` mit einem Benutzer, der Datenbanken und Rollen anlegen darf; die Tests legen je Mandant eine Datenbank und eine Rolle an und löschen sie wieder. `pg_dump` und `pg_restore` in der Hauptversion des Servers müssen im `PATH` liegen. `cargo test --all-features` prüft auch die Seiten und die MCP-Werkzeuge.
 - `scripts/rust-like-ci.sh` führt den Rust-Job der CI in Docker aus, `scripts/deny-like-ci.sh` die Prüfung der Abhängigkeiten.
 
 ## Lizenz

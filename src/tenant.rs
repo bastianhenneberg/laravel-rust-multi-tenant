@@ -33,6 +33,8 @@ pub struct Tenant {
     /// Since when a job waits in its database for a worker, as `tenants:work` reads it; a stand-in, see
     /// `framework_gaps::tenant_processes`.
     pub work_requested_at: Option<Timestamp>,
+    /// Why the last making or deleting of the tenant on the central worker failed; none once one succeeds.
+    pub failure: Option<String>,
     /// When it was made.
     pub created_at: Option<Timestamp>,
     /// When it last changed.
@@ -44,6 +46,7 @@ pub struct Tenant {
 
 /// Whether a tenant's hosts answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TenantStatus {
     /// Its hosts answer.
@@ -52,6 +55,8 @@ pub enum TenantStatus {
     Suspended,
     /// It is being made: its hosts answer `404`, and no command looks at it.
     Provisioning,
+    /// It is being deleted: its hosts answer `404`, and no command looks at it.
+    Deleting,
 }
 
 impl TenantStatus {
@@ -61,6 +66,7 @@ impl TenantStatus {
             Self::Active => "active",
             Self::Suspended => "suspended",
             Self::Provisioning => "provisioning",
+            Self::Deleting => "deleting",
         }
     }
 }
@@ -101,6 +107,7 @@ pub struct TenantDomain {
 
 /// Where a host comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS), ts(rename = "TenantDomainKind"))]
 #[serde(rename_all = "snake_case")]
 pub enum DomainKind {
     /// A subdomain of the application's own domain, verified when it is made.

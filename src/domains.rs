@@ -10,8 +10,10 @@ use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::proto::rr::{Name, RData};
 use laravel::db;
 use laravel::event::Event;
+use laravel::queue::{Queueable, job};
 use laravel::time::Timestamp;
 
+use crate::refusal::{Refusal, Refused};
 use crate::scope::central;
 use crate::settings::Settings;
 use crate::{DomainKind, Tenant, TenantDomain, TenantStatus};
@@ -158,25 +160,39 @@ impl Tenant {
     /// # Errors
     ///
     /// `422` when the name is no host name, one of the application's own or under the tenants' subdomains, a tenant
-    /// proved it already, this tenant claims it already, or the tenant is being made; `500` when the central database
-    /// can't be written.
+    /// proved it already, this tenant claims it already, or the tenant is being made or deleted; `500` when the central
+    /// database can't be written.
     pub async fn add_domain(&self, name: &str) -> laravel::Result<TenantDomain> {
-        if self.status == TenantStatus::Provisioning {
-            return Err(laravel::abort_with(
-                422,
-                format!("tenant `{}` is still being made", self.slug),
-            ));
+        self.claim(name).await?.map_err(Refused::into_error)
+    }
+
+    /// [`add_domain`](Self::add_domain), with why the name can't be taken apart from the other errors, for a form.
+    pub(crate) async fn claim(&self, name: &str) -> laravel::Result<Result<TenantDomain, Refused>> {
+        match self.status {
+            TenantStatus::Active | TenantStatus::Suspended => {}
+            TenantStatus::Provisioning => {
+                return Err(laravel::abort_with(
+                    422,
+                    format!("tenant `{}` is still being made", self.slug),
+                ));
+            }
+            TenantStatus::Deleting => {
+                return Err(laravel::abort_with(
+                    422,
+                    format!("tenant `{}` is being deleted", self.slug),
+                ));
+            }
         }
         let settings = laravel::resolve::<Settings>().await?;
-        let host = host_name(name).map_err(|fault| laravel::abort_with(422, format!("`{name}` {fault}")))?;
-        if let Some(fault) = not_for_customers(&host, &settings) {
-            return Err(laravel::abort_with(422, format!("`{host}` {fault}")));
+        let host = match host_name(name) {
+            Ok(host) => host,
+            Err(refusal) => return Ok(Err(Refused::new(refusal, name.trim()))),
+        };
+        if let Some(refusal) = not_for_customers(&host, &settings) {
+            return Ok(Err(Refused::new(refusal, host)));
         }
         if TenantDomain::find_by_host(&host).await?.is_some() {
-            return Err(laravel::abort_with(
-                422,
-                format!("`{host}` belongs to a tenant already"),
-            ));
+            return Ok(Err(Refused::new(Refusal::HostTaken, host)));
         }
         let token = laravel::str::random(32);
         let tenant_id = self.id;
@@ -195,11 +211,9 @@ impl Tenant {
         })
         .await;
         match added {
-            Err(error) if db::is_unique_violation(&error) => Err(laravel::abort_with(
-                422,
-                format!("tenant `{}` claims `{host}` already", self.slug),
-            )),
-            added => added,
+            Ok(domain) => Ok(Ok(domain)),
+            Err(error) if db::is_unique_violation(&error) => Ok(Err(Refused::new(Refusal::HostClaimed, host))),
+            Err(error) => Err(error),
         }
     }
 
@@ -351,6 +365,26 @@ impl TenantDomain {
     }
 }
 
+/// Looks at one customer's domain's record now, on the central worker, as `tenants:domains:check` does when it is due.
+#[derive(Debug, Queueable)]
+#[non_exhaustive]
+pub struct CheckDomain {
+    /// The domain.
+    pub domain_id: i64,
+}
+
+#[job(tries = 1, timeout = 1.minutes())]
+impl CheckDomain {
+    async fn handle(self) -> laravel::Result<()> {
+        let id = self.domain_id;
+        let Some(domain) = central(async move { TenantDomain::find(id).await }).await? else {
+            return Ok(());
+        };
+        domain.verify().await?;
+        Ok(())
+    }
+}
+
 /// What one run of `tenants:domains:check` did.
 #[derive(Debug)]
 pub(crate) struct Run {
@@ -392,7 +426,10 @@ pub(crate) async fn check_due(settings: &Settings) -> laravel::Result<Run> {
     let due = central(async move {
         TenantDomain::query()
             .filter(TenantDomain::kind.eq(DomainKind::Custom))
-            .has_where(TenantDomain::tenant, !Tenant::status.eq(TenantStatus::Provisioning))
+            .has_where(
+                TenantDomain::tenant,
+                Tenant::status.eq(TenantStatus::Active) | Tenant::status.eq(TenantStatus::Suspended),
+            )
             .filter(
                 (TenantDomain::verified_at.is_null()
                     & TenantDomain::lapsed_at.is_null()
@@ -638,44 +675,41 @@ fn resolver(nameservers: &[SocketAddr]) -> laravel::Result<TokioResolver> {
 
 /// `name` as a request names the host: lowercase, a name outside ASCII in Punycode, without a trailing dot; or why it
 /// is no host name a customer's domain can have.
-pub(crate) fn host_name(name: &str) -> Result<String, &'static str> {
+pub(crate) fn host_name(name: &str) -> Result<String, Refusal> {
     let name = name.trim().trim_end_matches('.');
     let host = match url::Host::parse(name) {
         Ok(url::Host::Domain(host)) => host,
-        Ok(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => return Err("is an IP address, not a host name"),
-        Err(_) => return Err("is no host name"),
+        Ok(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => return Err(Refusal::HostAddress),
+        Err(_) => return Err(Refusal::HostName),
     };
-    if host.len() > NAME_AT_MOST {
-        return Err("is longer than DNS allows");
-    }
-    if !host.contains('.') {
-        return Err("needs a dot, as in `example.com`");
-    }
-    let well_formed = host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= LABEL_AT_MOST
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-    });
+    // At most what DNS allows, with a dot, each label 1 to 63 letters, digits or inner hyphens.
+    let well_formed = host.len() <= NAME_AT_MOST
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= LABEL_AT_MOST
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        });
     if !well_formed {
-        return Err("is no host name: each label 1 to 63 letters, digits or inner hyphens");
+        return Err(Refusal::HostName);
     }
     Ok(host)
 }
 
 /// Why `host` can't be a customer's domain, if it can't.
-fn not_for_customers(host: &str, settings: &Settings) -> Option<&'static str> {
+fn not_for_customers(host: &str, settings: &Settings) -> Option<Refusal> {
     if settings.is_central(host) {
-        return Some("is one of the application's own hosts");
+        return Some(Refusal::HostCentral);
     }
     let base = settings.subdomain_base.as_deref()?;
     let under = host
         .strip_suffix(base)
         .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
-    under.then_some("is under the tenants' subdomains, which only a new tenant gets")
+    under.then_some(Refusal::HostSubdomain)
 }
 
 #[cfg(test)]

@@ -535,11 +535,12 @@ async fn migrate(
             };
             vec![found]
         }
-        // A suspended tenant too, so it has the current tables once it's active again; one being made migrates itself.
+        // A suspended tenant too, so it has the current tables once it's active again; one being made migrates itself,
+        // and one being deleted needs no tables.
         None => {
             central(async {
                 Tenant::query()
-                    .filter(Tenant::status.ne(TenantStatus::Provisioning))
+                    .filter(Tenant::status.eq(TenantStatus::Active) | Tenant::status.eq(TenantStatus::Suspended))
                     .order_by(Tenant::id.asc())
                     .get()
                     .await

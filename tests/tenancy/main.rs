@@ -3,6 +3,10 @@
 
 mod boot;
 mod common;
+mod console;
+#[cfg(feature = "mcp")]
+mod console_mcp;
+mod deletion;
 mod dns;
 mod domains;
 mod identify;

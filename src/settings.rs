@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use laravel::config::database::ConnectionConfig;
 
@@ -37,6 +38,8 @@ pub(crate) struct Settings {
     pub(crate) nameservers: Vec<SocketAddr>,
     /// The questions `/tenancy/tls-ask` answers each second at most.
     pub(crate) tls_asks_per_second: u32,
+    /// The folder a deleted tenant's database is dumped to before it is dropped.
+    pub(crate) deleted_dumps: PathBuf,
 }
 
 impl Default for Settings {
@@ -55,6 +58,7 @@ impl Default for Settings {
             domain_checks: DomainChecks::default(),
             nameservers: Vec::new(),
             tls_asks_per_second: 20,
+            deleted_dumps: PathBuf::new(),
         }
     }
 }

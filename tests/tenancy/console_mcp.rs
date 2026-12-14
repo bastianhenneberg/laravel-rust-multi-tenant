@@ -1,0 +1,396 @@
+//! The console's tools for MCP clients: for the same people as the pages, through the same functions, and asking for
+//! the right before they read a single argument.
+
+use laravel::foundation::ApplicationBuilder;
+use laravel::model::update;
+use laravel::queue;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel_rust_api_tokens::{Abilities, Ability, ApiTokensServiceProvider, HasApiTokens, USER};
+use laravel_rust_mcp_access::{Access, McpAccessServiceProvider, McpArea, McpHolder, NewToken, Notice, issue};
+use laravel_rust_tenants::mcp::{TenantHolder, tools};
+use laravel_rust_tenants::{DeleteTenant, ProvisionTenant, Tenant, TenantStatus, run};
+use serde_json::Value;
+
+use crate::common::tenant_row;
+use crate::console::{self, User, beta_of, noted, status_of};
+
+const NOT_FOUND: &str = "[mcp-access.not_found] Not found.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Operations;
+
+impl McpArea for Operations {
+    const ALL: &'static [Self] = &[Operations];
+
+    fn ability(self) -> Ability {
+        const OPERATIONS: Ability = Ability::new("operations", "Operations").preselected();
+        OPERATIONS
+    }
+}
+
+impl HasApiTokens for User {
+    type Key = i64;
+
+    async fn find_token_holder(kind: &str, id: i64) -> laravel::Result<Option<Self>> {
+        if kind != USER {
+            return Ok(None);
+        }
+        User::query().find(id).await
+    }
+
+    fn token_holder_id(&self) -> i64 {
+        self.id
+    }
+
+    fn may_use_tokens(&self) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(true))
+    }
+
+    fn may_grant(&self, _: &Ability) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(true))
+    }
+}
+
+impl McpHolder for User {
+    type Area = Operations;
+
+    fn holder_name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn may_use_mcp(&self) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(true))
+    }
+
+    // Every token holder reaches the area, so that the tools alone keep out whoever may not use them.
+    fn may_reach(&self, _: Operations) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(true))
+    }
+
+    fn translate(&self, notice: Notice) -> String {
+        format!("[{}] {}", notice.key(), notice.english())
+    }
+}
+
+/// Robot stands for a holder who is no person, such as a service account.
+impl TenantHolder for User {
+    type Operator = User;
+
+    fn tenant_operator(&self) -> Option<&User> {
+        (self.name != "Robot").then_some(self)
+    }
+}
+
+fn configure() -> ApplicationBuilder {
+    console::configure()
+        .with_providers(|providers| {
+            providers.add(
+                ApiTokensServiceProvider::new::<User>()
+                    .prefix("ten")
+                    .abilities(Abilities::new(laravel_rust_mcp_access::abilities::<Operations>())),
+            );
+            providers.add(McpAccessServiceProvider::new(tools::<User>(Operations)));
+        })
+        .with_routing(|routing, _| {
+            routing.api(laravel_rust_mcp_access::routes::<User>).api_prefix("");
+        })
+}
+
+fn create() -> Application {
+    configure().create()
+}
+
+async fn token(user: &User) -> laravel::Result<String> {
+    let new = NewToken {
+        name: "Laptop".to_owned(),
+        access: Access::ReadWrite,
+        areas: vec![Operations],
+        expires_in_days: None,
+    };
+    Ok(issue(user, new).await?.plain_text_token.expose().to_owned())
+}
+
+async fn rpc(app: &Application, token: &str, method: &str, params: Value) -> TestResponse {
+    app.post("/mcp")
+        .header("authorization", format!("Bearer {token}"))
+        .header("mcp-protocol-version", "2025-11-25")
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
+        .await
+}
+
+/// The result of calling `tool` with `arguments`.
+async fn call(app: &Application, token: &str, tool: &str, arguments: Value) -> Value {
+    let response = rpc(
+        app,
+        token,
+        "tools/call",
+        json!({ "name": tool, "arguments": arguments }),
+    )
+    .await;
+    response.assert_ok();
+    response.json()["result"].take()
+}
+
+/// Every tool, with arguments it would act on and with arguments it would refuse.
+fn every_tool(tenant: i64, domain: i64) -> Vec<(&'static str, Value)> {
+    vec![
+        ("tenants_list", json!({})),
+        ("tenants_list", json!({ "status": "gone", "page": 0 })),
+        ("tenant_show", json!({ "tenant": tenant })),
+        ("tenant_show", json!({})),
+        ("tenant_create", json!({ "slug": "globex", "name": "Globex" })),
+        ("tenant_create", json!({})),
+        ("tenant_suspend", json!({ "tenant": tenant })),
+        ("tenant_suspend", json!({ "tenant": "x" })),
+        ("tenant_activate", json!({ "tenant": tenant })),
+        ("tenant_delete", json!({ "tenant": tenant, "confirmation": "acme" })),
+        ("tenant_delete", json!({ "tenant": tenant })),
+        (
+            "tenant_domain_add",
+            json!({ "tenant": tenant, "host": "shop.acme.test" }),
+        ),
+        ("tenant_domain_add", json!({ "tenant": tenant, "host": "10.0.0.1" })),
+        ("tenant_domain_remove", json!({ "tenant": tenant, "domain": domain })),
+        ("tenant_domain_primary", json!({ "tenant": tenant, "domain": domain })),
+        ("tenant_domain_check", json!({ "tenant": tenant, "domain": domain })),
+        ("tenant_domain_check", json!({ "tenant": tenant })),
+        (
+            "tenant_setting_change",
+            json!({ "tenant": tenant, "setting": "beta", "value": "on" }),
+        ),
+        ("tenant_setting_change", json!({ "tenant": tenant })),
+    ]
+}
+
+#[laravel::test(app = create)]
+async fn someone_who_doesnt_look_after_the_tenants_finds_nothing_before_their_arguments_are_read(
+    app: Application,
+) -> laravel::Result<()> {
+    let bob = User::member().await?;
+    let mut robot = User::operator().await?;
+    update!(robot {
+        name: "Robot",
+        email: "robot@example.com"
+    })
+    .await?;
+    let acme = tenant_row("acme", TenantStatus::Suspended).await;
+    let domain = crate::console::custom_domain(&acme, "www.acme.test", false).await;
+    let queue = queue::fake();
+
+    for holder in [&bob, &robot] {
+        let token = token(holder).await?;
+        for (tool, arguments) in every_tool(acme.id, domain.id) {
+            let refused = call(&app, &token, tool, arguments.clone()).await;
+            assert_eq!(refused["isError"], json!(true), "{tool} {arguments}");
+            assert_eq!(refused["content"][0]["text"], json!(NOT_FOUND), "{tool} {arguments}");
+        }
+    }
+
+    assert_eq!(Tenant::query().count().await?, 1);
+    assert_eq!(status_of(acme.id).await, TenantStatus::Suspended);
+    queue.assert_nothing_pushed();
+    assert_eq!(noted().await, []);
+    assert!(!beta_of("acme"));
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_tenant_that_isnt_there_is_not_found_whatever_came_with_it(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let token = token(&ada).await?;
+
+    for (tool, arguments) in every_tool(999_999, 1) {
+        if tool == "tenants_list" || tool == "tenant_create" || arguments.get("tenant").is_none_or(|id| !id.is_i64()) {
+            continue;
+        }
+        let missing = call(&app, &token, tool, arguments.clone()).await;
+        assert_eq!(missing["content"][0]["text"], json!(NOT_FOUND), "{tool} {arguments}");
+    }
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn invalid_arguments_are_named_by_their_field(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let token = token(&ada).await?;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+    let tenant = acme.id;
+
+    for (tool, arguments, field) in [
+        ("tenant_show", json!({}), "tenant"),
+        ("tenant_suspend", json!({ "tenant": 0 }), "tenant"),
+        ("tenant_create", json!({ "name": "Globex" }), "slug"),
+        ("tenant_create", json!({ "slug": "admin", "name": "Admin" }), "slug"),
+        ("tenant_delete", json!({ "tenant": tenant }), "confirmation"),
+        (
+            "tenant_domain_add",
+            json!({ "tenant": tenant, "host": "10.0.0.1" }),
+            "host",
+        ),
+        ("tenant_domain_check", json!({ "tenant": tenant }), "domain"),
+        (
+            "tenant_setting_change",
+            json!({ "tenant": tenant, "setting": "beta" }),
+            "value",
+        ),
+        ("tenants_list", json!({ "search": "x".repeat(101) }), "search"),
+    ] {
+        let invalid = call(&app, &token, tool, arguments).await;
+        assert_eq!(invalid["isError"], json!(true), "{tool}");
+        assert!(
+            invalid["structuredContent"]["errors"][field][0].is_string(),
+            "{tool}: {invalid}"
+        );
+    }
+
+    assert_eq!(Tenant::query().count().await?, 1);
+    assert_eq!(noted().await, []);
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn the_tools_do_what_the_pages_do(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let token = token(&ada).await?;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+    let queue = queue::fake();
+
+    let listed = call(&app, &token, "tenants_list", json!({ "search": "acm" })).await;
+    assert_eq!(listed["isError"], json!(false), "{listed}");
+    assert_eq!(listed["structuredContent"]["data"][0]["slug"], json!("acme"));
+
+    let created = call(
+        &app,
+        &token,
+        "tenant_create",
+        json!({ "slug": "globex", "name": "Globex" }),
+    )
+    .await;
+    assert_eq!(
+        created["structuredContent"]["tenant"]["status"],
+        json!("provisioning"),
+        "{created}"
+    );
+    queue.assert_pushed::<ProvisionTenant>();
+
+    // An active tenant isn't deleted, through the tools no more than through the pages.
+    let refused = call(
+        &app,
+        &token,
+        "tenant_delete",
+        json!({ "tenant": acme.id, "confirmation": "acme" }),
+    )
+    .await;
+    assert_eq!(
+        refused["structuredContent"]["errors"]["tenant"][0],
+        json!("tenant `acme` is deleted only once it is suspended"),
+        "{refused}"
+    );
+    assert_eq!(status_of(acme.id).await, TenantStatus::Active);
+    queue.assert_not_pushed::<DeleteTenant>();
+
+    let suspended = call(&app, &token, "tenant_suspend", json!({ "tenant": acme.id })).await;
+    assert_eq!(suspended["structuredContent"]["tenant"]["status"], json!("suspended"));
+
+    let wrong = call(
+        &app,
+        &token,
+        "tenant_delete",
+        json!({ "tenant": acme.id, "confirmation": "acm" }),
+    )
+    .await;
+    assert!(
+        wrong["structuredContent"]["errors"]["confirmation"][0].is_string(),
+        "{wrong}"
+    );
+    assert_eq!(status_of(acme.id).await, TenantStatus::Suspended);
+
+    let deleted = call(
+        &app,
+        &token,
+        "tenant_delete",
+        json!({ "tenant": acme.id, "confirmation": "acme" }),
+    )
+    .await;
+    assert_eq!(deleted["structuredContent"], json!({ "queued": true }));
+    assert_eq!(status_of(acme.id).await, TenantStatus::Deleting);
+    let id = acme.id;
+    queue.assert_pushed_where::<DeleteTenant>(|job| job.tenant_id == id && job.queue() == "tenancy");
+
+    let actions: Vec<_> = noted().await.into_iter().map(|(action, ..)| action).collect();
+    assert_eq!(actions, ["tenants.created", "tenants.suspended", "tenants.deleted"]);
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn the_tools_add_domains_and_set_settings_as_the_pages_do(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let token = token(&ada).await?;
+    // Still being made: it gets no domain yet.
+    let globex = tenant_row("globex", TenantStatus::Provisioning).await;
+    let early = call(
+        &app,
+        &token,
+        "tenant_domain_add",
+        json!({ "tenant": globex.id, "host": "shop.globex.test" }),
+    )
+    .await;
+    assert!(early["structuredContent"]["errors"]["host"][0].is_string(), "{early}");
+
+    let initech = tenant_row("initech", TenantStatus::Active).await;
+    let added = call(
+        &app,
+        &token,
+        "tenant_domain_add",
+        json!({ "tenant": initech.id, "host": "shop.initech.test" }),
+    )
+    .await;
+    assert_eq!(
+        added["structuredContent"]["proof"]["name"],
+        json!("_tenancy.shop.initech.test"),
+        "{added}"
+    );
+
+    let changed = call(
+        &app,
+        &token,
+        "tenant_setting_change",
+        json!({ "tenant": initech.id, "setting": "beta", "value": "on" }),
+    )
+    .await;
+    assert_eq!(
+        changed["structuredContent"]["settings"][0]["value"],
+        json!("on"),
+        "{changed}"
+    );
+    assert!(beta_of("initech"));
+
+    let actions: Vec<_> = noted().await.into_iter().map(|(action, ..)| action).collect();
+    assert_eq!(actions, ["tenants.domain_added", "tenants.setting_changed"]);
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn the_tools_are_switched_off_in_a_tenants_scope(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let token = token(&ada).await?;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+
+    let listed = rpc(&app, &token, "tools/list", json!({})).await.json();
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(names.len(), 11, "{names:?}");
+    assert!(names.contains(&"tenant_delete"), "{names:?}");
+
+    for tool in tools::<User>(Operations) {
+        assert!(tool.is_switched_on().await?, "{}", tool.name());
+        let in_tenant = run(&acme, tool.is_switched_on()).await??;
+        assert!(!in_tenant, "{}", tool.name());
+    }
+    Ok(())
+}

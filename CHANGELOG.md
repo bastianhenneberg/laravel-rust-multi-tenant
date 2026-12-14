@@ -21,7 +21,7 @@ All notable changes to this crate are documented here. The format follows
   scheduler still running is not started again. A tenant's process refuses to start unless it runs as the tenant's role
   on the tenant's database. `TenancyServiceProvider::program` names the program they start.
 - `Tenant::primary_host`, and `current` in a tenant's process.
-- `tenants:create`, `create`, `NewTenant` and the job `ProvisionTenant`: a tenant with its subdomain, a role and a
+- `tenants:create`, `create` and `NewTenant`: a tenant with its subdomain, a role and a
   database of its own, the application's migrations and its setup command (`TenancyServiceProvider::setup_command`),
   all of it or none of it, through `TENANCY_PROVISION_DATABASE_URL`, which a tenant's process never sees.
   `TenancyServiceProvider::subdomains_of` and `reserved`; `TenantStatus::Provisioning`. A tenant's slug, database and
@@ -48,5 +48,22 @@ All notable changes to this crate are documented here. The format follows
 - `GET /tenancy/tls-ask?domain=<host>` for a web server that gets certificates on demand: `200` for the application's
   own hosts and the proven hosts of active tenants, asked only by the web server on the same machine, at most 20 times
   a second (`TenancyServiceProvider::tls_asks_per_second`).
+- `tenants:delete`, `delete`, `delete_queued` and the job `DeleteTenant`: a suspended tenant, once its slug confirms it,
+  is dumped with `pg_dump` into a private folder (`TenancyServiceProvider::keep_deleted_in`, by default
+  `storage/app/tenants/deleted`), then its database, role and rows are dropped; a failed dump drops nothing and
+  suspends the tenant again. `TenantStatus::Deleting`, whose hosts answer `404`.
+- `create_queued` and `ProvisionTenant { tenant_id, admin }`: the row and subdomain at once, the rest on the central
+  worker; a run that fails keeps the row with why in `Tenant::failure`. `DiscardTenant` removes it from a page.
+- `QUEUE`, the queue `tenancy`, which only a worker of its own with `TENANCY_PROVISION_DATABASE_URL` works. A process
+  holding that URL makes itself not dumpable when it boots, so no process of the same user, nor a child it starts, reads
+  it from `/proc/<pid>/environ`.
+- The console: `routes` (pages with the feature `ui` and `laravel tenants:ui`, JSON without it) and, with the feature
+  `mcp`, `mcp::tools` and `mcp::TenantHolder`, for whom `TenantOperator::may_operate_tenants` says yes, at the
+  application's own hosts only. `TenantOperator::noted` hears of every change (`TenantChange`, `TenantAction`);
+  `TenantSetting` and `TenantChoice` let the console set what the application offers, in the tenant's scope.
+  `Refusal` names why an input can't be taken, as a key of the package's wording in German and English.
+- `CheckDomain`: looks at a customer's domain's record soon, as the console's "check now" does.
+- Dependencies, each optional: `laravel-rust-wayfinder`, `laravel-rust-support` and `ts-rs` with `ui`,
+  `laravel-rust-mcp-access` and `serde_json` with `mcp`; `rustix` 1.1 on Linux for `PR_SET_DUMPABLE`.
 - Dependency `hickory-resolver` 0.26 (MIT/Apache-2.0), without its default features: the framework has no DNS client,
   and the standard library can't ask for TXT records.

@@ -1,0 +1,839 @@
+//! The console: only for someone who looks after the tenants, only at the application's own hosts, as JSON and as
+//! pages, with each change noted to the application.
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+use laravel::auth::{Authenticatable, RememberToken};
+use laravel::db::{self, values};
+use laravel::foundation::ApplicationBuilder;
+use laravel::hash::PasswordHash;
+#[cfg(feature = "ui")]
+use laravel::inertia;
+use laravel::model::{self, create, model, update};
+use laravel::queue;
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+#[cfg(feature = "ui")]
+use laravel::view::Html;
+
+use laravel_rust_tenants::{
+    CheckDomain, DeleteTenant, DiscardTenant, DomainKind, ProvisionTenant, TenancyServiceProvider, Tenant,
+    TenantChange, TenantDomain, TenantOperator, TenantSetting, TenantStatus, current,
+};
+
+use crate::common::{self, CENTRAL, TestTenant, as_role, sql, tenant_row};
+
+#[model]
+#[derive(Authenticatable)]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    #[serde(skip)]
+    pub password: PasswordHash,
+    #[serde(skip)]
+    pub remember_token: Option<RememberToken>,
+    #[default]
+    pub is_operator: bool,
+}
+
+/// The tenants whose switch `beta` is on, by slug; each test names its tenants for itself.
+static BETA: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+pub fn beta_of(slug: &str) -> bool {
+    BETA.lock().unwrap().as_ref().is_some_and(|on| on.contains(slug))
+}
+
+impl TenantOperator for User {
+    fn may_operate_tenants(&self) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(self.is_operator))
+    }
+
+    async fn noted(&self, change: TenantChange) -> laravel::Result<()> {
+        db::table("noted_changes")
+            .insert(values! {
+                action: change.action.name(),
+                tenant_id: change.tenant_id,
+                field: change.field,
+                old: change.old,
+                new: change.new,
+            })
+            .await?;
+        Ok(())
+    }
+
+    // Read and set in the tenant's scope: the switch is the current tenant's.
+    fn tenant_settings(&self) -> impl Future<Output = laravel::Result<Vec<TenantSetting>>> + Send {
+        let slug = current().map_or_else(String::new, |tenant| tenant.slug);
+        std::future::ready(Ok(vec![TenantSetting::switch("beta", "Beta", beta_of(&slug))]))
+    }
+
+    fn change_tenant_setting(&self, name: &str, value: &str) -> impl Future<Output = laravel::Result<bool>> + Send {
+        let changed = match current() {
+            Some(tenant) if name == "beta" => {
+                let mut on = BETA.lock().unwrap();
+                let on = on.get_or_insert_with(HashSet::new);
+                if value == "on" {
+                    on.insert(tenant.slug);
+                } else {
+                    on.remove(&tenant.slug);
+                }
+                true
+            }
+            _ => false,
+        };
+        std::future::ready(Ok(changed))
+    }
+}
+
+impl User {
+    pub async fn operator() -> laravel::Result<Self> {
+        create!(User {
+            name: "Ada",
+            email: "ada@example.com",
+            password: "secret",
+            is_operator: true
+        })
+        .await
+    }
+
+    pub async fn member() -> laravel::Result<Self> {
+        create!(User {
+            name: "Bob",
+            email: "bob@example.com",
+            password: "secret"
+        })
+        .await
+    }
+}
+
+pub fn configure() -> ApplicationBuilder {
+    common::configure_with(|| {
+        TenancyServiceProvider::new()
+            .setup_command("tenant:setup")
+            .subdomains_of("tenants.test")
+    })
+    .with_auth(|auth, _| {
+        auth.session::<model::Users<User>>();
+    })
+    .with_routing(|routing, _| {
+        routing.web(|route| {
+            route.prefix("/admin").group(laravel_rust_tenants::routes::<User>);
+        });
+    })
+    .with_middleware(|middleware, _| {
+        #[cfg(feature = "ui")]
+        middleware.web(|web| {
+            web.append(inertia::middleware(Pages));
+        });
+        #[cfg(not(feature = "ui"))]
+        let _ = middleware;
+    })
+    .refresh_database()
+}
+
+pub fn create() -> Application {
+    configure().create()
+}
+
+/// The page around the console's pages, as small as Inertia lets it be.
+#[cfg(feature = "ui")]
+pub struct Pages;
+
+#[cfg(feature = "ui")]
+impl inertia::Middleware for Pages {
+    fn root_view(&self, page: &inertia::RootPage<'_>) -> laravel::Result<Html> {
+        Ok(Html::raw(format!(
+            "<html><head>{}</head><body>{}</body></html>",
+            page.head(),
+            page.body()
+        )))
+    }
+}
+
+/// What the console told the application, oldest first: action, field, old, new.
+pub async fn noted() -> Vec<(String, String, Option<String>, Option<String>)> {
+    db::table("noted_changes")
+        .select(["action", "field", "old", "new"])
+        .order_by("id")
+        .get()
+        .await
+        .unwrap()
+}
+
+pub async fn status_of(id: i64) -> TenantStatus {
+    Tenant::query().find(id).await.unwrap().unwrap().status
+}
+
+/// A customer's domain of `tenant`, proven or not.
+pub async fn custom_domain(tenant: &Tenant, host: &str, verified: bool) -> TenantDomain {
+    create!(TenantDomain {
+        tenant_id: tenant.id,
+        host: host,
+        kind: DomainKind::Custom,
+        is_primary: false,
+        verified_at: verified.then(Timestamp::now),
+        verification_token: Some("proof".to_owned()),
+    })
+    .await
+    .unwrap()
+}
+
+fn json_client(request: laravel::testing::TestRequest) -> laravel::testing::TestRequest {
+    request.header("accept", "application/json")
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_is_turned_away(app: Application) -> laravel::Result<()> {
+    let acme = tenant_row("acme", TenantStatus::Suspended).await;
+
+    // The test application has no login page to send a guest to.
+    app.get("/admin/tenants").await.assert_unauthorized();
+    json_client(app.post("/admin/tenants"))
+        .json(json!({ "slug": "globex", "name": "Globex" }))
+        .await
+        .assert_unauthorized();
+    json_client(app.delete(format!("/admin/tenants/{}", acme.id)))
+        .json(json!({ "confirmation": "acme" }))
+        .await
+        .assert_unauthorized();
+
+    assert_eq!(Tenant::query().count().await?, 1);
+    assert_eq!(status_of(acme.id).await, TenantStatus::Suspended);
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn someone_who_doesnt_look_after_the_tenants_finds_nothing_before_their_input_is_read(
+    app: Application,
+) -> laravel::Result<()> {
+    let bob = User::member().await?;
+    let acme = tenant_row("acme", TenantStatus::Suspended).await;
+    let id = acme.id;
+
+    for (method, path, body) in [
+        ("GET", "/admin/tenants".to_owned(), json!({})),
+        ("GET", "/admin/tenants/create".to_owned(), json!({})),
+        ("GET", format!("/admin/tenants/{id}"), json!({})),
+        (
+            "POST",
+            "/admin/tenants".to_owned(),
+            json!({ "slug": "globex", "name": "Globex" }),
+        ),
+        // Input that would be refused tells no more: the right comes first.
+        ("POST", "/admin/tenants".to_owned(), json!({})),
+        (
+            "DELETE",
+            format!("/admin/tenants/{id}"),
+            json!({ "confirmation": "acme" }),
+        ),
+        ("DELETE", format!("/admin/tenants/{id}"), json!({})),
+        ("POST", format!("/admin/tenants/{id}/suspension"), json!({})),
+        ("DELETE", format!("/admin/tenants/{id}/suspension"), json!({})),
+        (
+            "POST",
+            format!("/admin/tenants/{id}/domains"),
+            json!({ "host": "shop.acme.test" }),
+        ),
+        (
+            "PUT",
+            format!("/admin/tenants/{id}/settings/beta"),
+            json!({ "value": "on" }),
+        ),
+        ("GET", "/admin/tenants/x".to_owned(), json!({})),
+    ] {
+        let request = match method {
+            "GET" => app.get(&path),
+            "POST" => app.post(&path),
+            "PUT" => app.put(&path),
+            _ => app.delete(&path),
+        };
+        json_client(request.acting_as(&bob)).json(body).await.assert_not_found();
+    }
+
+    assert_eq!(Tenant::query().count().await?, 1);
+    assert_eq!(status_of(id).await, TenantStatus::Suspended);
+    assert_eq!(noted().await, []);
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn at_a_tenants_host_the_console_isnt_there(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    // A tenant with a database of its own, whose sessions the host's requests keep.
+    let acme = TestTenant::at("acme", &format!("acme.{CENTRAL}"), true).await;
+    let own = as_role(&acme.database, &acme.database, &acme.tenant.db_password);
+    sql(
+        &own,
+        "CREATE TABLE sessions (id varchar PRIMARY KEY, user_id bigint, ip_address varchar(45), user_agent text, \
+         payload text NOT NULL, last_activity timestamp NOT NULL)"
+            .to_owned(),
+    )
+    .await;
+    own.disconnect();
+
+    for (method, path) in [
+        ("GET", "/admin/tenants".to_owned()),
+        ("POST", format!("/admin/tenants/{}/suspension", acme.tenant.id)),
+    ] {
+        let request = if method == "GET" {
+            app.get(&path)
+        } else {
+            app.post(&path)
+        };
+        json_client(request.header("host", format!("acme.{CENTRAL}")).acting_as(&ada))
+            .await
+            .assert_not_found();
+    }
+
+    assert_eq!(status_of(acme.tenant.id).await, TenantStatus::Active);
+    acme.drop().await;
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn the_tenants_are_listed_newest_first_and_narrowed(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+    let globex = tenant_row("globex", TenantStatus::Suspended).await;
+
+    let response = json_client(app.get("/admin/tenants").acting_as(&ada)).await;
+    response.assert_ok();
+    let page = response.json();
+    assert_eq!(page["data"][0]["slug"], json!("globex"));
+    assert_eq!(page["data"][0]["status"], json!("suspended"));
+    assert_eq!(page["data"][1]["slug"], json!("acme"));
+    assert_eq!(page["data"][1]["host"], json!(format!("acme.{CENTRAL}")));
+    assert_eq!(page["total"], json!(2));
+
+    let narrowed = json_client(app.get("/admin/tenants?search=ACM").acting_as(&ada))
+        .await
+        .json();
+    assert_eq!(narrowed["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(narrowed["data"][0]["id"], json!(acme.id));
+    let suspended = json_client(app.get("/admin/tenants?status=suspended").acting_as(&ada))
+        .await
+        .json();
+    assert_eq!(suspended["data"][0]["id"], json!(globex.id));
+    assert_eq!(suspended["total"], json!(1));
+
+    // A status there is none of is left out, as if it weren't asked for.
+    let unknown = json_client(app.get("/admin/tenants?status=gone").acting_as(&ada))
+        .await
+        .json();
+    assert_eq!(unknown["total"], json!(2));
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_new_tenant_is_queued_for_the_central_worker_and_noted(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let queue = queue::fake();
+
+    let response = json_client(app.post("/admin/tenants").acting_as(&ada))
+        .json(json!({ "slug": "globex", "name": "Globex Corp", "admin": "hank@globex.test" }))
+        .await;
+    response.assert_created();
+    assert_eq!(response.json()["tenant"]["status"], json!("provisioning"));
+
+    let globex = Tenant::query()
+        .filter(Tenant::slug.eq("globex"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(globex.status, TenantStatus::Provisioning);
+    assert_eq!(globex.name, "Globex Corp");
+    let id = globex.id;
+    queue.assert_pushed_where::<ProvisionTenant>(|job| {
+        job.tenant_id == id && job.admin.as_deref() == Some("hank@globex.test") && job.queue() == "tenancy"
+    });
+    assert_eq!(
+        noted().await,
+        [(
+            "tenants.created".to_owned(),
+            "status".to_owned(),
+            None,
+            Some("provisioning".to_owned())
+        )]
+    );
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn what_cant_be_taken_is_named_by_its_field_and_nothing_is_made(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    tenant_row("acme", TenantStatus::Active).await;
+    let queue = queue::fake();
+
+    for (body, field, message) in [
+        (json!({ "name": "Globex" }), "slug", None),
+        (json!({ "slug": "globex" }), "name", None),
+        (
+            json!({ "slug": "admin", "name": "Admin" }),
+            "slug",
+            Some("tenants.refused.slug_reserved"),
+        ),
+        (
+            json!({ "slug": "Glo bex", "name": "Globex" }),
+            "slug",
+            Some("tenants.refused.slug_characters"),
+        ),
+        (
+            json!({ "slug": "acme", "name": "Acme again" }),
+            "slug",
+            Some("tenants.refused.slug_taken"),
+        ),
+        (
+            json!({ "slug": "globex", "name": "Globex", "admin": "not an address" }),
+            "admin",
+            Some("tenants.refused.admin_address"),
+        ),
+    ] {
+        let response = json_client(app.post("/admin/tenants").acting_as(&ada)).json(body).await;
+        response.assert_unprocessable();
+        let errors = &response.json()["errors"][field];
+        assert!(errors.is_array(), "{field}: {}", response.json());
+        if let Some(message) = message {
+            assert_eq!(errors[0], json!(message));
+        }
+    }
+
+    assert_eq!(Tenant::query().count().await?, 1);
+    queue.assert_nothing_pushed();
+    assert_eq!(noted().await, []);
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_tenant_is_suspended_and_activated_once_each(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+    let suspension = format!("/admin/tenants/{}/suspension", acme.id);
+
+    json_client(app.post(&suspension).acting_as(&ada))
+        .await
+        .assert_no_content();
+    assert_eq!(status_of(acme.id).await, TenantStatus::Suspended);
+    // Suspended already: nothing changes, and nothing is noted.
+    json_client(app.post(&suspension).acting_as(&ada))
+        .await
+        .assert_unprocessable();
+
+    json_client(app.delete(&suspension).acting_as(&ada))
+        .await
+        .assert_no_content();
+    assert_eq!(status_of(acme.id).await, TenantStatus::Active);
+    json_client(app.delete(&suspension).acting_as(&ada))
+        .await
+        .assert_unprocessable();
+
+    assert_eq!(
+        noted().await,
+        [
+            (
+                "tenants.suspended".to_owned(),
+                "status".to_owned(),
+                Some("active".to_owned()),
+                Some("suspended".to_owned())
+            ),
+            (
+                "tenants.activated".to_owned(),
+                "status".to_owned(),
+                Some("suspended".to_owned()),
+                Some("active".to_owned())
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn an_active_tenant_isnt_deleted(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+    let queue = queue::fake();
+
+    json_client(app.delete(format!("/admin/tenants/{}", acme.id)).acting_as(&ada))
+        .json(json!({ "confirmation": "acme" }))
+        .await
+        .assert_unprocessable();
+
+    assert_eq!(status_of(acme.id).await, TenantStatus::Active);
+    queue.assert_nothing_pushed();
+    assert_eq!(noted().await, []);
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_suspended_tenant_is_deleted_on_the_central_worker_once_its_slug_confirms_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let acme = tenant_row("acme", TenantStatus::Suspended).await;
+    let queue = queue::fake();
+    let path = format!("/admin/tenants/{}", acme.id);
+
+    for (confirmation, error) in [
+        (json!({}), None),
+        (json!({ "confirmation": "acm" }), Some("tenants.refused.confirmation")),
+    ] {
+        let refused = json_client(app.delete(&path).acting_as(&ada)).json(confirmation).await;
+        refused.assert_unprocessable();
+        if let Some(error) = error {
+            assert_eq!(refused.json()["errors"]["confirmation"][0], json!(error));
+        }
+    }
+    assert_eq!(status_of(acme.id).await, TenantStatus::Suspended);
+    queue.assert_nothing_pushed();
+
+    json_client(app.delete(&path).acting_as(&ada))
+        .json(json!({ "confirmation": "acme" }))
+        .await
+        .assert_accepted();
+
+    assert_eq!(status_of(acme.id).await, TenantStatus::Deleting);
+    let id = acme.id;
+    queue.assert_pushed_where::<DeleteTenant>(|job| job.tenant_id == id && job.queue() == "tenancy");
+    assert_eq!(
+        noted().await,
+        [(
+            "tenants.deleted".to_owned(),
+            "status".to_owned(),
+            Some("suspended".to_owned()),
+            None
+        )]
+    );
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn what_a_failed_making_left_is_removed_on_the_central_worker(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let mut failed = tenant_row("failed", TenantStatus::Provisioning).await;
+    update!(failed {
+        failure: Some("the setup failed".to_owned())
+    })
+    .await?;
+    let making = tenant_row("making", TenantStatus::Provisioning).await;
+    let queue = queue::fake();
+
+    // Still being made: there is nothing to remove yet.
+    json_client(app.delete(format!("/admin/tenants/{}", making.id)).acting_as(&ada))
+        .json(json!({ "confirmation": "making" }))
+        .await
+        .assert_unprocessable();
+    queue.assert_nothing_pushed();
+
+    json_client(app.delete(format!("/admin/tenants/{}", failed.id)).acting_as(&ada))
+        .json(json!({ "confirmation": "failed" }))
+        .await
+        .assert_accepted();
+    let id = failed.id;
+    queue.assert_pushed_where::<DiscardTenant>(|job| job.tenant_id == id && job.queue() == "tenancy");
+    assert_eq!(
+        noted().await,
+        [(
+            "tenants.discarded".to_owned(),
+            "status".to_owned(),
+            Some("provisioning".to_owned()),
+            None
+        )]
+    );
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_customers_domain_is_added_proven_made_primary_and_removed(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+    let globex = tenant_row("globex", TenantStatus::Active).await;
+    let queue = queue::fake();
+    let domains = format!("/admin/tenants/{}/domains", acme.id);
+
+    for (host, error) in [
+        (json!({}), None),
+        (json!({ "host": "10.0.0.1" }), Some("tenants.refused.host_address")),
+        (json!({ "host": "central.test" }), Some("tenants.refused.host_central")),
+        (
+            json!({ "host": "globex.central.test" }),
+            Some("tenants.refused.host_taken"),
+        ),
+    ] {
+        let refused = json_client(app.post(&domains).acting_as(&ada)).json(host).await;
+        refused.assert_unprocessable();
+        if let Some(error) = error {
+            assert_eq!(refused.json()["errors"]["host"][0], json!(error));
+        }
+    }
+
+    let added = json_client(app.post(&domains).acting_as(&ada))
+        .json(json!({ "host": "Shop.Acme.test" }))
+        .await;
+    added.assert_created();
+    assert_eq!(added.json()["host"], json!("shop.acme.test"));
+    assert_eq!(added.json()["proof"]["name"], json!("_tenancy.shop.acme.test"));
+    let shop = TenantDomain::query()
+        .filter(TenantDomain::host.eq("shop.acme.test"))
+        .first_or_fail()
+        .await?;
+    let path = format!("{domains}/{}", shop.id);
+
+    // Not proven yet: it can't be the primary host.
+    json_client(app.put(format!("{path}/primary")).acting_as(&ada))
+        .await
+        .assert_unprocessable();
+    json_client(app.post(format!("{path}/checks")).acting_as(&ada))
+        .await
+        .assert_no_content();
+    let shop_id = shop.id;
+    queue.assert_pushed_where::<CheckDomain>(|job| job.domain_id == shop_id);
+
+    let mut shop = shop;
+    update!(shop {
+        verified_at: Some(Timestamp::now())
+    })
+    .await?;
+    json_client(app.put(format!("{path}/primary")).acting_as(&ada))
+        .await
+        .assert_no_content();
+    assert_eq!(acme.primary_host().await?.as_deref(), Some("shop.acme.test"));
+
+    // Neither the primary host nor the subdomain goes; a domain of another tenant isn't found below this one.
+    json_client(app.delete(&path).acting_as(&ada))
+        .await
+        .assert_unprocessable();
+    let subdomain = TenantDomain::query()
+        .filter(TenantDomain::host.eq(format!("acme.{CENTRAL}")))
+        .first_or_fail()
+        .await?;
+    json_client(app.delete(format!("{domains}/{}", subdomain.id)).acting_as(&ada))
+        .await
+        .assert_unprocessable();
+    json_client(app.post(format!("{domains}/{}/checks", subdomain.id)).acting_as(&ada))
+        .await
+        .assert_unprocessable();
+    let other = custom_domain(&globex, "shop.globex.test", false).await;
+    json_client(app.delete(format!("{domains}/{}", other.id)).acting_as(&ada))
+        .await
+        .assert_not_found();
+
+    let old = custom_domain(&acme, "old.acme.test", false).await;
+    json_client(app.delete(format!("{domains}/{}", old.id)).acting_as(&ada))
+        .await
+        .assert_no_content();
+    assert!(TenantDomain::query().find(old.id).await?.is_none());
+    assert!(TenantDomain::query().find(subdomain.id).await?.is_some());
+    assert!(TenantDomain::query().find(other.id).await?.is_some());
+
+    let actions: Vec<_> = noted().await.into_iter().map(|(action, ..)| action).collect();
+    assert_eq!(
+        actions,
+        [
+            "tenants.domain_added",
+            "tenants.domain_made_primary",
+            "tenants.domain_removed"
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_setting_is_set_in_the_tenants_scope_to_one_of_its_choices(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let tenant = tenant_row("settings-tenant", TenantStatus::Active).await;
+    let path = format!("/admin/tenants/{}/settings", tenant.id);
+
+    for (setting, value) in [("beta", "maybe"), ("gamma", "on")] {
+        json_client(app.put(format!("{path}/{setting}")).acting_as(&ada))
+            .json(json!({ "value": value }))
+            .await
+            .assert_unprocessable();
+    }
+    json_client(app.put(format!("{path}/beta")).acting_as(&ada))
+        .json(json!({}))
+        .await
+        .assert_unprocessable();
+    assert!(!beta_of("settings-tenant"));
+
+    json_client(app.put(format!("{path}/beta")).acting_as(&ada))
+        .json(json!({ "value": "on" }))
+        .await
+        .assert_no_content();
+    assert!(beta_of("settings-tenant"));
+
+    let shown = json_client(app.get(format!("/admin/tenants/{}", tenant.id)).acting_as(&ada))
+        .await
+        .json();
+    assert_eq!(shown["settings"][0]["name"], json!("beta"));
+    assert_eq!(shown["settings"][0]["value"], json!("on"));
+    assert_eq!(
+        noted().await,
+        [(
+            "tenants.setting_changed".to_owned(),
+            "beta".to_owned(),
+            Some("off".to_owned()),
+            Some("on".to_owned())
+        )]
+    );
+    Ok(())
+}
+
+#[cfg(feature = "ui")]
+mod pages {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use laravel_rust_tenants::assert_ui_current;
+
+    use super::*;
+
+    #[laravel::test(app = create)]
+    async fn the_list_shows_the_tenants_with_their_pages(app: Application) -> laravel::Result<()> {
+        let ada = User::operator().await?;
+        let acme = tenant_row("acme", TenantStatus::Active).await;
+
+        app.get("/admin/tenants?status=active")
+            .acting_as(&ada)
+            .await
+            .assert_inertia()
+            .component("vendor/tenants/Index")
+            .has_count("tenants", 1)
+            .equals("tenants.0.slug", "acme")
+            .equals("tenants.0.host", format!("acme.{CENTRAL}"))
+            .satisfies("tenants.0.href", |href: String| {
+                href.ends_with(&format!("/admin/tenants/{}", acme.id))
+            })
+            .equals("query.status", "active")
+            .equals("pages.total", 1)
+            .equals("statuses.3", "deleting")
+            .satisfies("create", |create: String| create.ends_with("/admin/tenants/create"));
+
+        app.get("/admin/tenants/create")
+            .acting_as(&ada)
+            .await
+            .assert_inertia()
+            .component("vendor/tenants/Create")
+            .satisfies("store", |store: String| store.ends_with("/admin/tenants"));
+        Ok(())
+    }
+
+    #[laravel::test(app = create)]
+    async fn a_change_leads_back_with_a_toast(app: Application) -> laravel::Result<()> {
+        let ada = User::operator().await?;
+        let acme = tenant_row("acme", TenantStatus::Active).await;
+        let show = format!("/admin/tenants/{}", acme.id);
+        let queue = queue::fake();
+
+        app.post(format!("{show}/suspension"))
+            .acting_as(&ada)
+            .header("referer", format!("http://{CENTRAL}{show}"))
+            .follow_redirects()
+            .await
+            .assert_inertia()
+            .component("vendor/tenants/Show")
+            .equals("shown.tenant.status", "suspended")
+            .flash(
+                "toast",
+                json!({ "type": "success", "message": "tenants.toasts.suspended" }),
+            );
+
+        // Another change moved the tenant on meanwhile: an error toast, and nothing changes.
+        app.post(format!("{show}/suspension"))
+            .acting_as(&ada)
+            .header("referer", format!("http://{CENTRAL}{show}"))
+            .follow_redirects()
+            .await
+            .assert_inertia()
+            .component("vendor/tenants/Show")
+            .flash(
+                "toast",
+                json!({ "type": "error", "message": "tenants.toasts.not_possible" }),
+            );
+
+        app.post("/admin/tenants")
+            .acting_as(&ada)
+            .form([("slug", "globex"), ("name", "Globex")])
+            .follow_redirects()
+            .await
+            .assert_inertia()
+            .component("vendor/tenants/Show")
+            .equals("shown.tenant.slug", "globex")
+            .equals("shown.settings", json!([]))
+            .flash(
+                "toast",
+                json!({ "type": "success", "message": "tenants.toasts.created" }),
+            );
+        queue.assert_pushed::<ProvisionTenant>();
+
+        app.delete(&show)
+            .acting_as(&ada)
+            .form([("confirmation", "acme")])
+            .follow_redirects()
+            .await
+            .assert_inertia()
+            .component("vendor/tenants/Index")
+            .flash(
+                "toast",
+                json!({ "type": "success", "message": "tenants.toasts.deleting" }),
+            );
+        assert_eq!(status_of(acme.id).await, TenantStatus::Deleting);
+        Ok(())
+    }
+
+    #[laravel::test(app = create)]
+    async fn a_refused_field_comes_back_to_the_form_by_its_key(app: Application) -> laravel::Result<()> {
+        let ada = User::operator().await?;
+
+        app.post("/admin/tenants")
+            .acting_as(&ada)
+            .header("referer", format!("http://{CENTRAL}/admin/tenants/create"))
+            .form([("slug", "admin"), ("name", "Admin")])
+            .follow_redirects()
+            .await
+            .assert_inertia()
+            .component("vendor/tenants/Create")
+            .equals("errors.slug", "tenants.refused.slug_reserved");
+        assert_eq!(Tenant::query().count().await?, 0);
+        Ok(())
+    }
+
+    /// The shadcn/ui components the pages use, as an application that has them keeps them.
+    const SHADCN: [&str; 6] = ["badge", "button", "dialog", "field", "input", "select"];
+
+    fn base_path(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
+    }
+
+    fn with_shadcn() -> Application {
+        let _ = fs::remove_dir_all(base_path("tenants-ui"));
+        configure()
+            .with_envs([("APP_BASE_PATH", base_path("tenants-ui").to_string_lossy().into_owned())])
+            .create()
+    }
+
+    fn shadcn_components(js: &Path, names: &[&str]) -> std::io::Result<()> {
+        fs::create_dir_all(js.join("components/ui"))?;
+        for name in names {
+            fs::write(js.join(format!("components/ui/{name}.tsx")), "export {};")?;
+        }
+        Ok(())
+    }
+
+    #[laravel::test(app = with_shadcn)]
+    async fn the_command_writes_the_pages_into_the_application(app: Application) -> laravel::Result<()> {
+        let js = base_path("tenants-ui").join("resources/js");
+        shadcn_components(&js, &SHADCN)?;
+
+        app.command("tenants:ui").await.assert_successful();
+
+        let page = fs::read_to_string(js.join("pages/vendor/tenants/Index.tsx"))?;
+        assert!(page.starts_with("// Generated by laravel-rust-tenants "), "{page}");
+        assert_ui_current(&js);
+
+        fs::write(js.join("vendor/tenants/i18n.ts"), "// changed by hand")?;
+        let outdated = std::panic::catch_unwind(|| assert_ui_current(&js)).unwrap_err();
+        let message = outdated.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(message.ends_with("Run `laravel tenants:ui`."), "{message}");
+        Ok(())
+    }
+}
