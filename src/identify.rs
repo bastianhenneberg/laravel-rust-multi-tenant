@@ -6,9 +6,11 @@ use laravel::axum::extract::ConnectInfo;
 use laravel::http::{Method, Middleware, Next, Redirect, Request, Response};
 use laravel::rate_limit::{self, Limit};
 
+use crate::connection::register;
 use crate::domains::host_name;
+use crate::scope::serve;
 use crate::settings::Settings;
-use crate::{Tenant, TenantStatus, run};
+use crate::{Tenant, TenantStatus};
 
 /// The path at which the web server asks whether it may get a certificate for a host.
 pub(crate) const TLS_ASK: &str = "/tenancy/tls-ask";
@@ -57,7 +59,8 @@ impl Middleware for IdentifyTenant {
                 Redirect::to(format!("{}://{primary}{path}", settings.scheme)).status(308),
             ));
         }
-        run(&tenant, next.run(request)).await
+        let connection = register(&tenant, &settings)?;
+        Ok(serve(&tenant, connection, next.run(request)).await)
     }
 }
 

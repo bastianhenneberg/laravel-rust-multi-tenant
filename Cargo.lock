@@ -2366,6 +2366,7 @@ dependencies = [
  "hickory-resolver",
  "laravel-rust",
  "laravel-rust-api-tokens",
+ "laravel-rust-core",
  "laravel-rust-mcp-access",
  "laravel-rust-support",
  "laravel-rust-wayfinder",

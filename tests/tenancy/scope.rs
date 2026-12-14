@@ -1,6 +1,7 @@
 //! Work run as a tenant reaches its database and no other; outside, no tenant is current.
 
 use laravel::db;
+use laravel::feature::{self, flag};
 use laravel::testing::prelude::*;
 
 use laravel_rust_tenants::{connection_name, current, run};
@@ -111,4 +112,99 @@ async fn cancelled_work_of_another_tenant_inside_returns_to_the_first(_app: Appl
     assert_eq!(after, (Some("acme".to_owned()), Some("acme".to_owned())));
     acme.drop().await;
     globex.drop().await;
+}
+
+/// Off unless a tenant, or the application, switches it on.
+#[flag(name = "tenancy_test.beta")]
+fn beta() -> bool {
+    false
+}
+
+/// The database whose work asks first, remembered for the rest of that work.
+#[laravel::once]
+async fn first_database() -> String {
+    db::query!("SELECT current_database()")
+        .scalar::<String>()
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// `tenant`'s `database` feature store, as `laravel::feature::table!` makes it, which the other tests leave to the
+/// tenant's migrations.
+async fn with_features(tenant: &TestTenant) {
+    run(&tenant.tenant, async {
+        db::query!(
+            "CREATE TABLE features (id bigserial PRIMARY KEY, name varchar(255) NOT NULL, \
+             scope varchar(255) NOT NULL, value text NOT NULL, created_at timestamp(0), updated_at timestamp(0), \
+             UNIQUE (name, scope))"
+        )
+        .unprepared()
+        .await
+        .unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A flag's value and a remembered value, in the work this runs in.
+async fn remembered() -> (bool, String) {
+    (feature::active(beta).await.unwrap(), first_database().await)
+}
+
+#[laravel::test(app = common::create)]
+async fn a_tenants_work_neither_sees_nor_leaves_what_the_caller_remembered(_app: Application) {
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let globex = TestTenant::at("globex", "shop.globex.test", true).await;
+    with_features(&acme).await;
+    with_features(&globex).await;
+    let central = db::query!("SELECT current_database()")
+        .scalar::<String>()
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Read by the caller first: the tenant's work reads its own.
+    let before = remembered().await;
+    let switched = run(&acme.tenant, async {
+        feature::activate(beta).await.unwrap();
+        remembered().await
+    })
+    .await
+    .unwrap();
+    let after = remembered().await;
+    // Read by a tenant first, then another tenant and the first again.
+    let at_globex = run(&globex.tenant, remembered()).await.unwrap();
+    let at_acme_again = run(&acme.tenant, remembered()).await.unwrap();
+
+    assert_eq!(before, (false, central.clone()));
+    assert_eq!(switched, (true, acme.database.clone()));
+    assert_eq!(after, (false, central), "the caller keeps what it read");
+    assert_eq!(at_globex, (false, globex.database.clone()));
+    assert_eq!(at_acme_again, (true, acme.database.clone()));
+    acme.drop().await;
+    globex.drop().await;
+}
+
+#[laravel::test(app = common::create)]
+async fn what_a_tenants_work_read_first_stays_out_of_the_caller(_app: Application) {
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    with_features(&acme).await;
+    let central = db::query!("SELECT current_database()")
+        .scalar::<String>()
+        .await
+        .unwrap()
+        .unwrap();
+
+    let inside = run(&acme.tenant, async {
+        feature::activate(beta).await.unwrap();
+        remembered().await
+    })
+    .await
+    .unwrap();
+    let outside = remembered().await;
+
+    assert_eq!(inside, (true, acme.database.clone()));
+    assert_eq!(outside, (false, central));
+    acme.drop().await;
 }

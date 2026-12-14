@@ -227,7 +227,7 @@ if let Some(tenant) = current() {
 }
 ```
 
-`current()` nennt den Mandanten nur, solange seine Verbindung die Standardverbindung ist: Code, der den Scope verlassen hat, sieht keinen. Arbeit als ein Mandant innerhalb eines anderen kehrt an ihrem Ende zum äußeren Mandanten zurück. Nach einem neuen Passwort verwirft `forget(tenant.id)` die Verbindung des Mandanten; die nächste Anfrage baut sie neu.
+`current()` nennt den Mandanten nur, solange seine Verbindung die Standardverbindung ist: Code, der den Scope verlassen hat, sieht keinen. Arbeit als ein Mandant innerhalb eines anderen kehrt an ihrem Ende zum äußeren Mandanten zurück. `run` gibt der Arbeit einen eigenen Kontext, wie ihn ein Job bekommt: Was sich der Aufrufer für seine Anfrage oder seinen Befehl gemerkt hat, etwa den Wert eines Feature-Flags oder einen `laravel::once`-Wert, sieht und ändert die Arbeit nicht, und angemeldet ist darin niemand; die Sprache des Aufrufers bleibt. Nach einem neuen Passwort verwirft `forget(tenant.id)` die Verbindung des Mandanten; die nächste Anfrage baut sie neu.
 
 ## Jobs, Planer und Migrationen
 
@@ -259,6 +259,7 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 | Geplante Aufgaben einmal je Mandant | `tenants:schedule` startet den Planer je Mandant |
 | Die URL-Basis außerhalb einer Anfrage | der Prozess eines Mandanten läuft mit seinem Host in `APP_URL` |
 | Migrationen für eine Verbindung | im Prozess eines Mandanten fehlen die zentralen Tabellen |
+| Ein frischer Kontext für Arbeit in einer anderen Datenbank | `run` baut ihn über das Kern-Crate des Frameworks, das das Crate `laravel` nicht exportiert |
 
 ## Grenzen
 

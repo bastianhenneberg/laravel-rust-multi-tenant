@@ -227,7 +227,7 @@ if let Some(tenant) = current() {
 }
 ```
 
-`current()` names the tenant only while its connection is the default one: code that left the scope sees none. Work run as one tenant inside another's returns to the outer tenant when it ends. After a tenant's password changed, `forget(tenant.id)` drops its connection, and the next request makes it again.
+`current()` names the tenant only while its connection is the default one: code that left the scope sees none. Work run as one tenant inside another's returns to the outer tenant when it ends. `run` gives the work a context of its own, as a job gets: what the caller remembered for its request or command, such as a feature flag's value or a `laravel::once` value, the work neither sees nor changes, and no account is signed in inside it; the language the caller chose stays. After a tenant's password changed, `forget(tenant.id)` drops its connection, and the next request makes it again.
 
 ## Jobs, the scheduler and migrations
 
@@ -259,6 +259,7 @@ Some of what tenants need, Laravel for Rust 0.3 doesn't offer yet. The package s
 | Scheduled tasks once per tenant | `tenants:schedule` starts the scheduler per tenant |
 | The URL root outside a request | a tenant's process runs with its host in `APP_URL` |
 | Migrations for one connection | the central tables are left out in a tenant's process |
+| A fresh context for work in another database | `run` makes one through the framework's core crate, which the `laravel` crate doesn't export |
 
 ## Limitations
 

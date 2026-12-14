@@ -10,8 +10,10 @@
 //! | F5 `refresh_database` for more connections | tenant databases migrated before the app's tests (step 7) | `testing` |
 //! | F6 Trusted hosts decided at run time | [`trusted_hosts`] | the provider |
 //! | F7 Scoped key prefix for Redis stores | [`redis_prefix`] | the store checks |
+//! | F8 A fresh context for work in another database | [`own_context`] | [`run`](crate::run) |
 
 pub(crate) mod migration_sets;
+pub(crate) mod own_context;
 pub(crate) mod redis_prefix;
 pub(crate) mod tenant_processes;
 pub(crate) mod trusted_hosts;

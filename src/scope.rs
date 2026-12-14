@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Tenant;
 use crate::connection::{connection_name, register};
-use crate::framework_gaps::tenant_processes;
+use crate::framework_gaps::{own_context, tenant_processes};
 use crate::settings::Settings;
 
 /// The context key of the tenant whose work runs, visible in the log.
@@ -39,6 +39,10 @@ impl From<&Tenant> for CurrentTenant {
 /// So do the database stores of the session, the cache and the queue, and [`current`] names the tenant. The tenant's
 /// connection is registered on first use.
 ///
+/// The work runs in a context of its own, as a job does: what the caller's request or command remembered, such as the
+/// value of a feature flag or of `laravel::once`, it neither sees nor changes, and no account is signed in inside it.
+/// The language the caller chose stays.
+///
 /// ```ignore
 /// let count = tenancy::run(&tenant, async {
 ///     db::query!("SELECT COUNT(*) FROM users").scalar::<i64>().await
@@ -52,35 +56,21 @@ impl From<&Tenant> for CurrentTenant {
 pub async fn run<T>(tenant: &Tenant, work: impl Future<Output = T> + Send) -> laravel::Result<T> {
     let settings = laravel::resolve::<Settings>().await?;
     let name = register(tenant, &settings)?;
+    let context = own_context::fresh()?;
+
+    Ok(context.scope(serve(tenant, name, work)).await)
+}
+
+/// Runs `work` as `tenant` in the context it is in: a request to one of the tenant's hosts, which is the tenant's from
+/// its start.
+pub(crate) async fn serve<T>(tenant: &Tenant, connection: String, work: impl Future<Output = T> + Send) -> T {
     let current = CurrentTenant::from(tenant);
-    Ok(db::using_connection(name, async move {
-        // A tenant's work may run another's inside it; afterwards, also when the inner work is cancelled, the outer
-        // one is current again.
-        let _restore = Restore(laravel::context::get_hidden(CURRENT));
-        mark(Some(&current));
+    db::using_connection(connection, async move {
+        laravel::context::add(TENANT, &current.slug);
+        laravel::context::add_hidden(CURRENT, &current);
         work.await
     })
-    .await)
-}
-
-/// Notes the tenant that was current before [`run`] again when its work ends or is dropped.
-struct Restore(Option<CurrentTenant>);
-
-impl Drop for Restore {
-    fn drop(&mut self) {
-        mark(self.0.as_ref());
-    }
-}
-
-/// Notes `tenant` in the context as the one whose work runs, or that none does.
-fn mark(tenant: Option<&CurrentTenant>) {
-    if let Some(tenant) = tenant {
-        laravel::context::add(TENANT, &tenant.slug);
-        laravel::context::add_hidden(CURRENT, tenant);
-    } else {
-        laravel::context::forget(TENANT);
-        laravel::context::forget_hidden(CURRENT);
-    }
+    .await
 }
 
 /// The tenant whose work runs here: inside [`run`], or a request to one of its hosts. `None` outside, as in the

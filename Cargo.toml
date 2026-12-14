@@ -21,6 +21,9 @@ ignored-paths = ["database/migrations/*.rs", "tests/migrations/*.rs"]
 
 [dependencies]
 laravel-rust = { version = "0.3.0", default-features = false, features = ["database"] }
+# The framework's core (MIT, laravel-rust's own crate, of the version it pins): its `Internals` give a tenant's work a
+# context of its own, which laravel-rust 0.3 doesn't export yet (framework_gaps/own_context.rs).
+laravel_core = { package = "laravel-rust-core", version = "0.3.0", default-features = false }
 # serde (MIT/Apache-2.0) comes with the framework: a tenant's status is stored by its name, the current tenant kept in
 # the request's context.
 serde = { version = "1", features = ["derive"] }

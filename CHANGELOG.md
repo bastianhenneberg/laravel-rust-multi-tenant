@@ -63,6 +63,9 @@ All notable changes to this crate are documented here. The format follows
   `TenantSetting` and `TenantChoice` let the console set what the application offers, in the tenant's scope.
   `Refusal` names why an input can't be taken, as a key of the package's wording in German and English.
 - `CheckDomain`: looks at a customer's domain's record soon, as the console's "check now" does.
+- `run` gives a tenant's work a context of its own: a feature flag's value or a `laravel::once` value the caller read
+  before no longer reaches the tenant's work, nor the tenant's back to the caller. Dependency `laravel-rust-core`
+  (MIT, the framework's own core, the version laravel-rust pins), as `laravel_core`, for it.
 - Dependencies, each optional: `laravel-rust-wayfinder`, `laravel-rust-support` and `ts-rs` with `ui`,
   `laravel-rust-mcp-access` and `serde_json` with `mcp`; `rustix` 1.1 on Linux for `PR_SET_DUMPABLE`.
 - Dependency `hickory-resolver` 0.26 (MIT/Apache-2.0), without its default features: the framework has no DNS client,
