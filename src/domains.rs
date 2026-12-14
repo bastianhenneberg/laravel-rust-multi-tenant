@@ -138,8 +138,8 @@ pub enum Verification {
 
 /// A proven domain no longer answers, since its record was gone too long.
 ///
-/// Its claim is dropped [`DomainChecks::lapse_after`] after this, 7 days unless set, unless its record shows again
-/// before: then it answers again. [`TenantDomain::lapsed_at`] holds when it lapsed.
+/// Its claim is dropped [`DomainChecks::lapse_after`] later (7 days by default) unless its record shows again first;
+/// then it answers again. [`TenantDomain::lapsed_at`] holds when it lapsed.
 #[derive(Debug, Clone, Event)]
 pub struct DomainLapsed {
     /// The tenant whose domain it was.
@@ -456,8 +456,9 @@ async fn prove(domain: &TenantDomain, token: String) -> laravel::Result<Verifica
         async move {
             db::transaction(async |_| {
                 let proven = db::query!(
-                    "UPDATE tenant_domains SET verified_at = coalesce(verified_at, now()), missing_since = NULL, lapsed_at = NULL, \
-                     last_checked_at = now(), updated_at = now() WHERE id = {id} AND verification_token = {token}"
+                    "UPDATE tenant_domains SET verified_at = coalesce(verified_at, now()), missing_since = NULL, \
+                     lapsed_at = NULL, last_checked_at = now(), updated_at = now() \
+                     WHERE id = {id} AND verification_token = {token}"
                 )
                 .update()
                 .await?;
@@ -474,8 +475,8 @@ async fn prove(domain: &TenantDomain, token: String) -> laravel::Result<Verifica
     .await;
     match proven {
         Ok(true) => Ok(Verification::Verified),
-        // Each tenant's claim has a token of its own, so two tenants can show theirs at once; the table lets one host be
-        // proven once, and the one that got there first keeps it.
+        // Each tenant's claim has a token of its own, so two tenants can show theirs at once; the table lets one host
+        // be proven once, and the one that got there first keeps it.
         Err(error) if db::is_unique_violation(&error) => {
             central(async move {
                 db::query!("DELETE FROM tenant_domains WHERE id = {id} AND verified_at IS NULL")
@@ -556,8 +557,8 @@ async fn lapse(id: i64) -> laravel::Result<Option<bool>> {
                 return Ok(None);
             };
             db::query!(
-                "UPDATE tenant_domains SET verified_at = NULL, lapsed_at = now(), is_primary = false, updated_at = now() \
-                 WHERE id = {id}"
+                "UPDATE tenant_domains SET verified_at = NULL, lapsed_at = now(), is_primary = false, \
+                 updated_at = now() WHERE id = {id}"
             )
             .update()
             .await?;

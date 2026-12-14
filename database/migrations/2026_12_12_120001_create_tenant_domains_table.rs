@@ -16,7 +16,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.timestamp("last_checked_at").nullable();
             // Since when a proven domain's record is gone: after a while the domain no longer answers.
             table.timestamp("missing_since").nullable();
-            // When a proven domain stopped answering: as long again later its claim is dropped, unless its record shows.
+            // When a proven domain stopped answering: as long again later its claim is dropped, unless its record
+            // shows.
             table.timestamp("lapsed_at").nullable();
             table.timestamps();
 

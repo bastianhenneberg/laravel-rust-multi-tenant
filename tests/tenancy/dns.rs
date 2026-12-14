@@ -78,8 +78,8 @@ impl Dns {
         );
     }
 
-    /// Answers `name` with a TXT record of its own that shows something else, and one of `owner` that shows `value`:
-    /// a server's answer may carry records of other names, and those prove nothing.
+    /// Answers `name` with a TXT record of its own that shows something else, one of `owner` that shows `value`, and a
+    /// CNAME of a third name to `owner`: a server's answer may carry records of other names, and those prove nothing.
     pub fn show_under(&self, name: &str, owner: &str, value: &str) {
         self.set(
             name,
@@ -160,6 +160,12 @@ fn reply(question: &Message, dns: &Dns) -> Message {
                     name.clone(),
                     60,
                     RData::TXT(TXT::try_new([b"something-else".to_vec()].into_iter()).unwrap()),
+                ));
+                // An alias of a third name leads to `owner`, which leads nowhere from the name asked.
+                reply.answers.push(Record::from_rdata(
+                    Name::from_ascii("third.alias.example.").unwrap(),
+                    60,
+                    RData::CNAME(CNAME(owner.clone())),
                 ));
             }
             reply.answers.push(Record::from_rdata(
