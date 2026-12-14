@@ -238,6 +238,11 @@ fn processes(provider: impl Fn() -> TenancyServiceProvider + 'static) -> Applica
         .with_schedule(|schedule, _| {
             schedule.call(note_the_minute).every_minute();
         })
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.get("/whoami", whoami);
+            });
+        })
         .with_commands(|commands, _| {
             commands.discover(env!("CARGO_CRATE_NAME"));
         })

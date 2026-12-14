@@ -177,7 +177,7 @@ Making and deleting a tenant from a page runs in the jobs `ProvisionTenant`, `De
 TENANCY_PROVISION_DATABASE_URL=... laravel queue:work --queue tenancy
 ```
 
-The application's other workers leave that queue alone, and this one works no other: a tenant's job never runs where the provisioning URL is. A process that holds the URL marks itself not dumpable when it boots (`PR_SET_DUMPABLE`), so neither a process of the same user nor a child it starts can read its environment from `/proc/<pid>/environ`; run the worker as a service in a PID namespace of its own (systemd's `PrivatePIDs=yes`), so the application's other processes don't even see it.
+The application's other workers leave that queue alone, and this one works no other: a tenant's job never runs where the provisioning URL is. A process that holds the URL marks itself not dumpable when it boots (`PR_SET_DUMPABLE`), so no process of the same user can read its environment from `/proc/<pid>/environ`; a program it starts is readable again, so none gets the URL: a tenant's process starts without it, and `pg_dump`, which dumps a tenant before it is deleted, with nothing of the environment but `PATH`, `HOME` and the language; run the worker as a service in a PID namespace of its own (systemd's `PrivatePIDs=yes`), so the application's other processes don't even see it.
 
 ## 7. The console
 

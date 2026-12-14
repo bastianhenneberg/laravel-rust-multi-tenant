@@ -177,7 +177,7 @@ Anlegen und Löschen von einer Seite aus laufen in den Jobs `ProvisionTenant`, `
 TENANCY_PROVISION_DATABASE_URL=... laravel queue:work --queue tenancy
 ```
 
-Die anderen Worker der Anwendung lassen diese Queue in Ruhe, und dieser bedient keine andere: Ein Job eines Mandanten läuft nie dort, wo die Provisioning-URL ist. Ein Prozess, der die URL hält, macht sich beim Booten nicht dumpbar (`PR_SET_DUMPABLE`), sodass weder ein Prozess desselben Benutzers noch ein Kind, das er startet, seine Umgebung aus `/proc/<pid>/environ` lesen kann; den Worker als Dienst in einem eigenen PID-Namensraum laufen lassen (systemds `PrivatePIDs=yes`), damit die anderen Prozesse der Anwendung ihn nicht einmal sehen.
+Die anderen Worker der Anwendung lassen diese Queue in Ruhe, und dieser bedient keine andere: Ein Job eines Mandanten läuft nie dort, wo die Provisioning-URL ist. Ein Prozess, der die URL hält, macht sich beim Booten nicht dumpbar (`PR_SET_DUMPABLE`), sodass kein Prozess desselben Benutzers seine Umgebung aus `/proc/<pid>/environ` lesen kann; ein Programm, das er startet, ist wieder lesbar, darum bekommt keines die URL: Der Prozess eines Mandanten startet ohne sie, und `pg_dump`, das einen Mandanten vor dem Löschen sichert, mit nichts von der Umgebung außer `PATH`, `HOME` und der Sprache; den Worker als Dienst in einem eigenen PID-Namensraum laufen lassen (systemds `PrivatePIDs=yes`), damit die anderen Prozesse der Anwendung ihn nicht einmal sehen.
 
 ## 7. Die Konsole
 

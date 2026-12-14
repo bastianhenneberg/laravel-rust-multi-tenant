@@ -131,10 +131,15 @@ async fn a_queued_delete_answers_404_at_once_and_is_done_by_the_central_worker(a
     suspended(&app, "queued").await;
     let queued = tenant("queued").await;
 
+    app.get("/api/whoami")
+        .header("host", "queued.tenants.test")
+        .await
+        .assert_status(503);
+
     laravel_rust_tenants::delete_queued(&queued, "queued").await.unwrap();
 
     assert_eq!(tenant("queued").await.status, TenantStatus::Deleting);
-    app.get("/whoami")
+    app.get("/api/whoami")
         .header("host", "queued.tenants.test")
         .await
         .assert_not_found();
@@ -145,6 +150,131 @@ async fn a_queued_delete_answers_404_at_once_and_is_done_by_the_central_worker(a
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
     assert_eq!(Tenant::query().count().await.unwrap(), 0);
     provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
+async fn a_queued_delete_of_a_tenant_no_longer_being_deleted_drops_nothing(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    suspended(&app, "back").await;
+    let back = tenant("back").await;
+    laravel_rust_tenants::delete_queued(&back, "back").await.unwrap();
+    // Made active again behind the console's back, before the worker comes to the job.
+    let id = back.id;
+    laravel::db::query!("UPDATE tenants SET status = 'active' WHERE id = {id}")
+        .update()
+        .await
+        .unwrap();
+
+    app.command("queue:work --queue=tenancy --stop-when-empty")
+        .await
+        .assert_successful();
+
+    assert_eq!(tenant("back").await.status, TenantStatus::Active);
+    assert!(opens(&back.database, &back.db_username, &back.db_password).await);
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
+    assert_eq!(dumps_of("back").len(), 0, "nothing was dumped");
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
+async fn deleting_again_after_its_role_stayed_goes_on_without_a_second_dump(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    suspended(&app, "half").await;
+    let half = tenant("half").await;
+    let admin = common::server("postgres");
+    let central: String = laravel::db::query!("SELECT current_database()")
+        .scalar()
+        .await
+        .unwrap()
+        .unwrap();
+    // A right on another database holds the role, so its database is dropped and it isn't.
+    let grant = format!("CONNECT ON DATABASE {central}");
+    common::sql(&admin, format!("GRANT {grant} TO {}", half.db_username)).await;
+
+    let first = laravel_rust_tenants::delete("half", "half").await;
+
+    let failure = first.unwrap_err().to_string();
+    assert!(failure.contains("its role couldn't be dropped"), "{failure}");
+    assert_eq!(tenant("half").await.status, TenantStatus::Deleting);
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 1));
+    assert_eq!(dumps_of("half").len(), 1);
+
+    common::sql(&admin, format!("REVOKE {grant} FROM {}", half.db_username)).await;
+    laravel_rust_tenants::delete("half", "half").await.unwrap();
+
+    assert_eq!(Tenant::query().count().await.unwrap(), 0);
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
+    assert!(
+        dumps_of("half").is_empty(),
+        "a database that is gone isn't dumped again"
+    );
+    provisioning.drop().await;
+}
+
+/// What [`a_dump_never_sees_the_provisioning_connection`] runs in a program that holds the provisioning connection, as
+/// the worker that deletes does: deletes the suspended tenant `leak`. Does nothing in a test run.
+#[laravel::test(app = common::with_deleting)]
+async fn deleted_by_a_holder(app: Application) {
+    let Ok(marker) = std::env::var("TENANCY_TEST_DUMP_ENVIRONMENT") else {
+        return;
+    };
+    let provisioning = Provisioning::make(&app).await;
+    suspended(&app, "leak").await;
+    let deleted = laravel_rust_tenants::delete("leak", "leak").await;
+    std::fs::write(format!("{marker}.deleted"), format!("{deleted:?}")).unwrap();
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::create)]
+async fn a_dump_never_sees_the_provisioning_connection(_app: Application) {
+    let markers = Markers::new();
+    let marker = markers.file("environment");
+    let bin = markers.file("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let pg_dump = Process::new(["sh", "-c", "command -v pg_dump"]).run().await.unwrap();
+    // A `pg_dump` first in the path that writes down its environment, then runs the real one.
+    let script = format!(
+        "#!/bin/sh\ntr '\\000' '\\n' < /proc/$$/environ > '{}'\nexec '{}' \"$@\"\n",
+        marker.display(),
+        pg_dump.output().trim()
+    );
+    let fake = bin.join("pg_dump");
+    std::fs::write(&fake, script).unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let central = format!("tenancy_test_dump{}_processes", std::process::id());
+
+    let holder = Process::new([
+        std::env::current_exe().unwrap().into_os_string(),
+        "--exact".into(),
+        "deletion::deleted_by_a_holder".into(),
+        "--test-threads=1".into(),
+    ])
+    .env("TENANCY_TEST_DUMP_ENVIRONMENT", &marker)
+    .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
+    .env("TENANCY_TEST_CENTRAL", &central)
+    // Its dumps go with the markers.
+    .env("TMPDIR", &bin)
+    .env(
+        "TENANCY_PROVISION_DATABASE_URL",
+        common::provisioning_url(&common::provisioner(&central), &central),
+    )
+    .forever()
+    .run()
+    .await
+    .unwrap();
+
+    assert!(holder.successful(), "{}{}", holder.output(), holder.error_output());
+    let deleted = std::fs::read_to_string(format!("{}.deleted", marker.display())).unwrap();
+    assert_eq!(deleted, "Ok(())");
+    let environment = std::fs::read_to_string(&marker).unwrap();
+    let names: Vec<&str> = environment
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, _)| name)
+        .collect();
+    assert!(names.contains(&"PGPASSWORD"), "{names:?}");
+    assert!(!names.contains(&"TENANCY_PROVISION_DATABASE_URL"), "{names:?}");
+    assert!(!names.contains(&"DATABASE_URL"), "{names:?}");
 }
 
 /// What [`a_process_that_holds_the_provisioning_connection_keeps_it_from_its_children`] runs in a program of its own:

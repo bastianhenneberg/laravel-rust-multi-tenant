@@ -51,12 +51,14 @@ All notable changes to this crate are documented here. The format follows
 - `tenants:delete`, `delete`, `delete_queued` and the job `DeleteTenant`: a suspended tenant, once its slug confirms it,
   is dumped with `pg_dump` into a private folder (`TenancyServiceProvider::keep_deleted_in`, by default
   `storage/app/tenants/deleted`), then its database, role and rows are dropped; a failed dump drops nothing and
-  suspends the tenant again. `TenantStatus::Deleting`, whose hosts answer `404`.
+  suspends the tenant again, with what `pg_dump` said. When the role isn't dropped after the database, deleting again
+  goes on without a second dump. `TenantStatus::Deleting`, whose hosts answer `404`.
 - `create_queued` and `ProvisionTenant { tenant_id, admin }`: the row and subdomain at once, the rest on the central
   worker; a run that fails keeps the row with why in `Tenant::failure`. `DiscardTenant` removes it from a page.
 - `QUEUE`, the queue `tenancy`, which only a worker of its own with `TENANCY_PROVISION_DATABASE_URL` works. A process
-  holding that URL makes itself not dumpable when it boots, so no process of the same user, nor a child it starts, reads
-  it from `/proc/<pid>/environ`.
+  holding that URL makes itself not dumpable when it boots, so no process of the same user reads it from
+  `/proc/<pid>/environ`; a program it starts doesn't get it: a tenant's process starts without it, `pg_dump` with only
+  `PATH`, `HOME` and the language of the environment.
 - The console: `routes` (pages with the feature `ui` and `laravel tenants:ui`, JSON without it) and, with the feature
   `mcp`, `mcp::tools` and `mcp::TenantHolder`, for whom `TenantOperator::may_operate_tenants` says yes, at the
   application's own hosts only. `TenantOperator::noted` hears of every change (`TenantChange`, `TenantAction`);

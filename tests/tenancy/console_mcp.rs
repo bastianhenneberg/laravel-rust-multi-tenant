@@ -13,7 +13,7 @@ use laravel_rust_tenants::{DeleteTenant, ProvisionTenant, Tenant, TenantStatus, 
 use serde_json::Value;
 
 use crate::common::{TestTenant, tenant_row};
-use crate::console::{self, User, beta_of, noted, status_of};
+use crate::console::{self, SAW_A_TOKEN, User, beta_of, noted, status_of};
 
 const NOT_FOUND: &str = "[mcp-access.not_found] Not found.";
 
@@ -366,6 +366,11 @@ async fn the_tools_add_domains_and_set_settings_as_the_pages_do(app: Application
         "{changed}"
     );
     assert!(beta_of("initech"));
+    assert_eq!(
+        *SAW_A_TOKEN.lock().unwrap(),
+        Some(false),
+        "the work in the tenant's scope doesn't see the token the operator's request came in with"
+    );
 
     let actions: Vec<_> = noted().await.into_iter().map(|(action, ..)| action).collect();
     assert_eq!(actions, ["tenants.domain_added", "tenants.setting_changed"]);

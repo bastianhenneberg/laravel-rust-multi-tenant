@@ -21,12 +21,17 @@ use crate::{Tenant, TenantStatus};
 /// The others the driver keeps are its own, which `pg_dump` refuses.
 const DUMP_PARAMETERS: [&str; 5] = ["host", "port", "sslmode", "sslrootcert", "application_name"];
 
+/// What `pg_dump` gets of the application's environment: where programs are, the home with `~/.postgresql`'s
+/// certificates, and the language of its messages.
+const DUMP_ENVIRONMENT: [&str; 5] = ["PATH", "HOME", "LANG", "LC_ALL", "LC_MESSAGES"];
+
 /// Deletes a suspended tenant: dumps its database into the folder of
 /// [`keep_deleted_in`](crate::TenancyServiceProvider::keep_deleted_in), then drops the database and its role, then its
 /// rows. `confirmation` is its slug again.
 ///
 /// When the dump fails, nothing is dropped and the tenant is suspended again, with why in [`Tenant::failure`]. When
-/// dropping fails after the dump, the tenant stays being deleted, with why; deleting it again goes on from there.
+/// dropping fails after the dump, the tenant stays being deleted, with why; deleting it again goes on from there,
+/// without a second dump once the database is gone.
 ///
 /// # Errors
 ///
@@ -126,25 +131,33 @@ async fn erase(id: i64) -> laravel::Result<()> {
         lock.release().await;
         return Ok(());
     }
-    let dumped = match dump(&tenant, &settings).await {
-        Ok(file) => file,
-        Err(reason) => {
-            let failure = format!(
-                "tenant `{}` wasn't deleted, as its database couldn't be dumped: {reason}",
-                tenant.slug
-            );
-            lock.suspend_again(id, &failure).await?;
-            return Err(laravel::abort_with(500, failure));
+    let dumped = if provisioner.database_exists(&tenant.database).await? {
+        match dump(&tenant, &settings).await {
+            Ok(file) => Some(file),
+            Err(reason) => {
+                let failure = format!(
+                    "tenant `{}` wasn't deleted, as its database couldn't be dumped: {reason}",
+                    tenant.slug
+                );
+                lock.suspend_again(id, &failure).await?;
+                return Err(laravel::abort_with(500, failure));
+            }
         }
+    } else {
+        // Dropped by an earlier try that failed after it: what is left are the role and the rows.
+        None
     };
     if let Err(left) = drop_all(&provisioner, &tenant).await {
         lock.release().await;
+        let dumped = dumped.map_or_else(
+            || "its database was dropped before".to_owned(),
+            |file| format!("it was dumped to {}", file.display()),
+        );
         return Err(laravel::abort_with(
             500,
             format!(
-                "tenant `{}` was dumped to {} but {left}; deleting it again goes on from there",
-                tenant.slug,
-                dumped.display()
+                "tenant `{}` isn't deleted yet: {dumped}, but {left}; deleting it again goes on from there",
+                tenant.slug
             ),
         ));
     }
@@ -175,7 +188,9 @@ async fn drop_all(provisioner: &Provisioner, tenant: &Tenant) -> Result<(), Stri
 }
 
 /// Dumps the tenant's database as its own role, in `pg_dump`'s custom format, to a file only the application's user
-/// reads; the file, or why it failed. The role's password reaches `pg_dump` in its environment, never its arguments.
+/// reads; the file, or why it failed. The role's password reaches `pg_dump` in its environment, never its arguments,
+/// and of the application's environment only what [`DUMP_ENVIRONMENT`] names: the provisioning connection, which the
+/// process that deletes has, stays out of `pg_dump`'s, which any process of the same user could read.
 async fn dump(tenant: &Tenant, settings: &Settings) -> Result<PathBuf, String> {
     let Source::Url(url) = connection::config_for(tenant, settings)
         .map_err(|error| error.to_string())?
@@ -200,10 +215,14 @@ async fn dump(tenant: &Tenant, settings: &Settings) -> Result<PathBuf, String> {
         "--dbname".into(),
         address.into(),
     ];
+    let inherited = DUMP_ENVIRONMENT
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
     let result = Process::new(arguments)
+        .without_inheriting_env()
+        .envs(inherited)
         .env("PGPASSWORD", tenant.db_password.as_str())
         .forever()
-        .quietly()
         .run()
         .await;
     match result {

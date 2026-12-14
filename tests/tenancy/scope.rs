@@ -120,6 +120,15 @@ fn beta() -> bool {
     false
 }
 
+/// The database this work reads.
+async fn first_database_now() -> String {
+    db::query!("SELECT current_database()")
+        .scalar::<String>()
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 /// The database whose work asks first, remembered for the rest of that work.
 #[laravel::once]
 async fn first_database() -> String {
@@ -142,6 +151,34 @@ async fn with_features(tenant: &TestTenant) {
         .unprepared()
         .await
         .unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// `tenant`'s cache table, made as the central one is.
+async fn with_cache(tenant: &TestTenant) {
+    let columns: Vec<(String, String)> = db::query!(
+        "SELECT column_name::text, data_type::text FROM information_schema.columns \
+         WHERE table_name = 'cache' AND table_schema = 'public' ORDER BY ordinal_position"
+    )
+    .select_as()
+    .await
+    .unwrap();
+    let columns: Vec<String> = columns
+        .into_iter()
+        .map(|(name, kind)| format!("\"{name}\" {kind}"))
+        .collect();
+    let create = format!("CREATE TABLE cache ({}, PRIMARY KEY (key))", columns.join(", "));
+    run(&tenant.tenant, async move {
+        let connection = db::manager()
+            .connection(&db::manager().default_connection_name())
+            .unwrap();
+        connection
+            .query(laravel::db::AssertSqlSafe(create))
+            .unprepared()
+            .await
+            .unwrap();
     })
     .await
     .unwrap();
@@ -206,5 +243,43 @@ async fn what_a_tenants_work_read_first_stays_out_of_the_caller(_app: Applicatio
 
     assert_eq!(inside, (true, acme.database.clone()));
     assert_eq!(outside, (false, central));
+    acme.drop().await;
+}
+
+#[laravel::test(app = common::create)]
+async fn a_tenants_work_reads_its_own_cache_and_its_own_remembered_records(_app: Application) {
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    with_cache(&acme).await;
+    laravel::cache::put("shown", "the operator's", 1.hours()).await.unwrap();
+    run(&acme.tenant, async {
+        laravel::cache::put("shown", "acme's", 1.hours()).await.unwrap();
+    })
+    .await
+    .unwrap();
+    // What a route binds is remembered under its parameters, the same in both databases.
+    let bound = || laravel::once_for("record 1", |_| async { first_database_now().await });
+
+    let central = (
+        laravel::cache::memo().unwrap().get::<String>("shown").await.unwrap(),
+        bound().await,
+    );
+    let at_acme = run(&acme.tenant, async {
+        (
+            laravel::cache::memo().unwrap().get::<String>("shown").await.unwrap(),
+            bound().await,
+        )
+    })
+    .await
+    .unwrap();
+    let central_again = (
+        laravel::cache::memo().unwrap().get::<String>("shown").await.unwrap(),
+        bound().await,
+    );
+
+    assert_eq!(central.0.as_deref(), Some("the operator's"));
+    assert_eq!(at_acme.0.as_deref(), Some("acme's"));
+    assert_eq!(at_acme.1, acme.tenant.database);
+    assert_eq!(central_again, central);
+    assert_ne!(central.1, acme.tenant.database);
     acme.drop().await;
 }

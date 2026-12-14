@@ -779,6 +779,19 @@ impl Provisioner {
         Ok(exists == Some(true))
     }
 
+    /// Whether a database named `database` exists, whoever owns it.
+    pub(crate) async fn database_exists(&self, database: &str) -> laravel::Result<bool> {
+        let exists = self
+            .0
+            .query(AssertSqlSafe(format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = {})",
+                literal(database)
+            )))
+            .scalar::<bool>()
+            .await?;
+        Ok(exists == Some(true))
+    }
+
     /// Whether `database` exists and `role` owns it: a database of that name made by anyone else isn't the tenant's.
     async fn owns(&self, database: &str, role: &str) -> laravel::Result<bool> {
         let owned = self
