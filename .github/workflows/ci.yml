@@ -74,7 +74,7 @@ jobs:
                   RUSTDOCFLAGS: -D warnings
             # Builds the packaged crate on its own, as crates.io will.
             - name: Package
-              run: cargo package --locked --features laravel-rust/database-postgres
+              run: cargo package --locked --all-features --features laravel-rust/database-postgres
 
     # The lockfile holds the newest laravel-rust; Cargo.toml promises the crate works with the oldest it allows,
     # too. The minimum is read from Cargo.toml, so raising it there moves this job along.

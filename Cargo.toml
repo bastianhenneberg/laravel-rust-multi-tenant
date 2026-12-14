@@ -9,7 +9,7 @@ repository = "https://github.com/bastianhenneberg/laravel-rust-tenants"
 readme = "README.md"
 keywords = ["laravel", "tenancy", "multi-tenant", "saas", "postgres"]
 categories = ["web-programming"]
-include = ["/src/**", "/database/**", "/build.rs", "/Cargo.toml", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+include = ["/src/**", "/database/**", "/resources/**", "/build.rs", "/Cargo.toml", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 # Tenants keep their own PostgreSQL databases; docs.rs gets the driver an application picks.
 [package.metadata.docs.rs]
