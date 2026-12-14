@@ -15,7 +15,11 @@ cache="${XDG_CACHE_HOME:-$HOME/.cache}/laravel-rust-tenants-ci/$version"
 run="laravel-rust-tenants-ci-$$"
 mkdir -p "$cache/cargo" "$cache/target"
 
-printf 'FROM rust:%s\nRUN rustup component add rustfmt clippy\n' "$version" |
+# pg_dump and pg_restore of the server's version, from PostgreSQL's own repository: deleting a tenant dumps its database.
+printf '%s\n' "FROM rust:$version" 'RUN rustup component add rustfmt clippy' \
+    'RUN apt-get update && apt-get install -y --no-install-recommends postgresql-common \' \
+    ' && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \' \
+    ' && apt-get install -y --no-install-recommends postgresql-client-18 && rm -rf /var/lib/apt/lists/*' |
     docker build -q -t "$image" - >/dev/null
 
 cleanup() {
@@ -39,8 +43,11 @@ docker run --rm --network "$run" --user "$(id -u):$(id -g)" \
         step() { echo "== $*"; "$@"; }
         rustc --version
         step cargo fmt --all --check
+        step cargo clippy --all-targets --all-features --locked -- -D warnings
+        step cargo test --all-features --locked
+        # The crate without its optional features, as an application without Inertia or MCP gets it.
         step cargo clippy --all-targets --locked -- -D warnings
         step cargo test --locked
-        RUSTDOCFLAGS="-D warnings" step cargo doc --no-deps --features laravel-rust/database-postgres --locked
+        RUSTDOCFLAGS="-D warnings" step cargo doc --no-deps --all-features --features laravel-rust/database-postgres --locked
         step cargo package --locked --features laravel-rust/database-postgres
     '

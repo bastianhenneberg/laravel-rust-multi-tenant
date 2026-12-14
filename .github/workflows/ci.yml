@@ -48,17 +48,28 @@ jobs:
               with:
                   toolchain: ${{ env.RUST_VERSION }}
                   components: rustfmt, clippy
+            # pg_dump and pg_restore of the server's version: deleting a tenant dumps its database.
+            - name: PostgreSQL 18 client
+              run: |
+                  sudo apt-get install -y --no-install-recommends postgresql-common
+                  sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+                  sudo apt-get install -y --no-install-recommends postgresql-client-18
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
             - name: Check formatting
               run: cargo fmt --all --check
             - name: Lint
-              run: cargo clippy --all-targets --locked -- -D warnings
+              run: cargo clippy --all-targets --all-features --locked -- -D warnings
             - name: Test
+              run: cargo test --all-features --locked
+            # The crate without its optional features, as an application without Inertia or MCP gets it.
+            - name: Lint the core alone
+              run: cargo clippy --all-targets --locked -- -D warnings
+            - name: Test the core alone
               run: cargo test --locked
             # Without a driver the framework's database crate doesn't build; an application picks one, docs.rs and
             # the packaged crate get Postgres.
             - name: Docs
-              run: cargo doc --no-deps --features laravel-rust/database-postgres --locked
+              run: cargo doc --no-deps --all-features --features laravel-rust/database-postgres --locked
               env:
                   RUSTDOCFLAGS: -D warnings
             # Builds the packaged crate on its own, as crates.io will.
@@ -90,6 +101,12 @@ jobs:
               with:
                   toolchain: ${{ env.RUST_VERSION }}
                   components: clippy
+            # pg_dump and pg_restore of the server's version: deleting a tenant dumps its database.
+            - name: PostgreSQL 18 client
+              run: |
+                  sudo apt-get install -y --no-install-recommends postgresql-common
+                  sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+                  sudo apt-get install -y --no-install-recommends postgresql-client-18
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
             - name: Use the oldest laravel-rust Cargo.toml allows
               run: |
@@ -99,9 +116,9 @@ jobs:
                   echo "laravel-rust $minimum"
                   cargo update -p laravel-rust --precise "${minimum#^}"
             - name: Lint
-              run: cargo clippy --all-targets -- -D warnings
+              run: cargo clippy --all-targets --all-features -- -D warnings
             - name: Test
-              run: cargo test
+              run: cargo test --all-features
 
     # The newest stable, which .github/rust-version will be raised to: a new clippy lint or a changed test shows up
     # here as a warning before it matters, without turning main red.
@@ -126,15 +143,21 @@ jobs:
               with:
                   toolchain: stable
                   components: clippy
+            # pg_dump and pg_restore of the server's version: deleting a tenant dumps its database.
+            - name: PostgreSQL 18 client
+              run: |
+                  sudo apt-get install -y --no-install-recommends postgresql-common
+                  sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+                  sudo apt-get install -y --no-install-recommends postgresql-client-18
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
             - name: Lint
               id: lint
               continue-on-error: true
-              run: cargo clippy --all-targets --locked -- -D warnings
+              run: cargo clippy --all-targets --all-features --locked -- -D warnings
             - name: Test
               id: test
               continue-on-error: true
-              run: cargo test --locked
+              run: cargo test --all-features --locked
             - name: Warn
               if: steps.lint.outcome == 'failure' || steps.test.outcome == 'failure'
               env:
@@ -153,7 +176,7 @@ jobs:
                   toolchain: '1.99'
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
             - name: Check
-              run: cargo check --all-targets --locked
+              run: cargo check --all-targets --all-features --locked
 
     dependencies:
         name: Dependencies
