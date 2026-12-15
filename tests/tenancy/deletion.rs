@@ -1,10 +1,14 @@
 //! Deleting a tenant: only a suspended one, named twice, dumped before its database, role and rows are dropped; and
 //! a process that holds the provisioning connection keeps it from the processes it starts.
 
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use laravel::event::{self, Dispatcher, Event};
 use laravel::process::Process;
 use laravel::testing::prelude::*;
 
-use laravel_rust_multi_tenant::{NewTenant, Tenant, TenantDomain, TenantStatus};
+use laravel_rust_multi_tenant::{NewTenant, Tenant, TenantDeleted, TenantDomain, TenantStatus};
 
 use crate::common::{self, Markers, bounded};
 use crate::provision::{Provisioning, opens, tenant};
@@ -40,6 +44,7 @@ fn dumps_of(slug: &str) -> Vec<Vec<u8>> {
 
 #[laravel::test(app = common::with_deleting)]
 async fn a_suspended_tenant_is_dumped_then_dropped_with_its_role_and_rows(app: Application) {
+    let events = event::fake();
     let provisioning = Provisioning::make(&app).await;
     suspended(&app, "gone").await;
     let gone = tenant("gone").await;
@@ -71,11 +76,14 @@ async fn a_suspended_tenant_is_dumped_then_dropped_with_its_role_and_rows(app: A
     assert_eq!(Tenant::query().count().await.unwrap(), 0);
     assert_eq!(TenantDomain::query().count().await.unwrap(), 0);
     assert!(!opens(&gone.database, &gone.db_username, &gone.db_password).await);
+    events.assert_dispatched_where::<TenantDeleted>(|deleted| deleted.tenant_id == gone.id && deleted.slug == "gone");
+    events.assert_dispatched_times::<TenantDeleted>(1);
     provisioning.drop().await;
 }
 
 #[laravel::test(app = common::with_deleting)]
 async fn an_active_tenant_or_a_wrong_confirmation_deletes_nothing(app: Application) {
+    let events = event::fake();
     let provisioning = Provisioning::make(&app).await;
     laravel_rust_multi_tenant::create(NewTenant::new("kept", "Kept"))
         .await
@@ -100,11 +108,13 @@ async fn an_active_tenant_or_a_wrong_confirmation_deletes_nothing(app: Applicati
     assert_eq!(kept.status, TenantStatus::Suspended);
     assert!(opens(&kept.database, &kept.db_username, &kept.db_password).await);
     assert_eq!(dumps_of("kept").len(), 0);
+    events.assert_not_dispatched::<TenantDeleted>();
     provisioning.drop().await;
 }
 
 #[laravel::test(app = common::with_deleting)]
 async fn a_tenant_whose_dump_fails_is_suspended_again_with_why_and_nothing_dropped(app: Application) {
+    let events = event::fake();
     let provisioning = Provisioning::make(&app).await;
     suspended(&app, "undumped").await;
     let undumped = tenant("undumped").await;
@@ -124,6 +134,7 @@ async fn a_tenant_whose_dump_fails_is_suspended_again_with_why_and_nothing_dropp
     assert!(failure.contains("couldn't be dumped"), "{failure}");
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
     assert!(dumps_of("undumped").is_empty(), "no half dump is left");
+    events.assert_not_dispatched::<TenantDeleted>();
     provisioning.drop().await;
 }
 
@@ -211,6 +222,57 @@ async fn deleting_again_after_its_role_stayed_goes_on_without_a_second_dump(app:
     assert!(
         dumps_of("half").is_empty(),
         "a database that is gone isn't dumped again"
+    );
+    provisioning.drop().await;
+}
+
+/// Whether the listener of [`with_a_listener_that_fails_once`] fails the next time.
+static LISTENER_FAILS: AtomicBool = AtomicBool::new(true);
+/// The deletions that listener heard of.
+static HEARD: Mutex<Vec<(i64, String)>> = Mutex::new(Vec::new());
+
+/// Removes what the application keeps of a deleted tenant, and fails the first time, as when its files can't be
+/// removed.
+async fn removes_its_files(deleted: Event<TenantDeleted>) -> laravel::Result<()> {
+    HEARD.lock().unwrap().push((deleted.tenant_id, deleted.slug.clone()));
+    if LISTENER_FAILS.swap(false, Ordering::SeqCst) {
+        return Err(laravel::Error::msg("its files couldn't be removed"));
+    }
+    Ok(())
+}
+
+fn with_a_listener_that_fails_once() -> Application {
+    common::with_deleting_heard_by(|events: &mut Dispatcher| {
+        events.listen(removes_its_files);
+    })
+}
+
+#[laravel::test(app = with_a_listener_that_fails_once)]
+async fn a_tenant_whose_listener_fails_stays_being_deleted_and_deleting_it_again_tells_again(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    suspended(&app, "heard").await;
+    let heard = tenant("heard").await;
+
+    let first = laravel_rust_multi_tenant::delete("heard", "heard").await;
+
+    let failure = first.unwrap_err().to_string();
+    assert!(failure.contains("a listener of `TenantDeleted` failed"), "{failure}");
+    let left = tenant("heard").await;
+    assert_eq!(left.status, TenantStatus::Deleting);
+    assert!(left.failure.is_some_and(|why| why.contains("TenantDeleted")));
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
+    assert_eq!(dumps_of("heard").len(), 1);
+
+    laravel_rust_multi_tenant::delete("heard", "heard").await.unwrap();
+
+    assert_eq!(Tenant::query().count().await.unwrap(), 0);
+    assert!(
+        dumps_of("heard").is_empty(),
+        "a database that is gone isn't dumped again"
+    );
+    assert_eq!(
+        *HEARD.lock().unwrap(),
+        [(heard.id, "heard".to_owned()), (heard.id, "heard".to_owned())]
     );
     provisioning.drop().await;
 }

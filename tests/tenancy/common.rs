@@ -203,6 +203,13 @@ pub fn with_deleting() -> Application {
     processes_app("", |provider| provisioning(provider).keep_deleted_in(dumps())).create()
 }
 
+/// [`with_deleting`] with the listeners `listen` adds.
+pub fn with_deleting_heard_by(listen: fn(&mut laravel::event::Dispatcher)) -> Application {
+    processes_app("", |provider| provisioning(provider).keep_deleted_in(dumps()))
+        .with_events(move |events, _| listen(events))
+        .create()
+}
+
 /// The folder the tenants of [`with_deleting`] are dumped into, one for each test program.
 pub fn dumps() -> PathBuf {
     std::env::temp_dir().join(format!("tenancy-test-{}-dumps", std::process::id()))

@@ -171,6 +171,17 @@ laravel tenants:delete acme        # asks for the slug again
 
 Only a suspended tenant is deleted, and only once its slug is typed again. Its status becomes `deleting`, its hosts answer `404`, and then, in order: its database is dumped with `pg_dump --format=custom` into `storage/app/tenants/deleted/<slug>-<time>.dump` (a folder only the application's user may open, the file `0600`; `TenancyServiceProvider::keep_deleted_in` names another), then the database is dropped with its role, then its rows. When the dump fails, nothing is dropped: the tenant is suspended again, with why in `Tenant::failure`. Restore a dump with `pg_restore --create`; remove old dumps as your backups allow. `pg_dump` has to be on the `PATH`, of the server's major version or newer.
 
+What the application keeps of a tenant outside its database, such as its files, the package doesn't know. Once the database and the role are dropped, and before the rows go, it dispatches `TenantDeleted { tenant_id, slug }`; a listener removes the rest, best by queueing a job:
+
+```rust,ignore
+#[listener]
+async fn delete_its_files(deleted: Event<TenantDeleted>) -> laravel::Result<()> {
+    DeleteTenantFiles { tenant_id: deleted.tenant_id }.dispatch().await
+}
+```
+
+When a listener fails, the tenant stays `deleting`, with why in `Tenant::failure`, and deleting it again dispatches the event again: a listener has to do no harm the second time, as deleting a folder that is gone already doesn't. The event comes where the deletion runs, on the worker of the queue `tenancy` below, so a job does the work on the application's own queue.
+
 Making and deleting a tenant from a page runs in the jobs `ProvisionTenant`, `DeleteTenant` and `DiscardTenant` on the queue `tenancy` (`QUEUE`). Give it a worker of its own, the only process besides the console with `TENANCY_PROVISION_DATABASE_URL`:
 
 ```sh

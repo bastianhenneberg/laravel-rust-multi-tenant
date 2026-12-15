@@ -171,6 +171,17 @@ laravel tenants:delete acme        # fragt noch einmal nach dem Kürzel
 
 Gelöscht wird nur ein gesperrter Mandant, und erst, wenn sein Kürzel noch einmal eingegeben ist. Sein Status wird `deleting`, seine Hosts antworten `404`, und dann, der Reihe nach: Seine Datenbank wird mit `pg_dump --format=custom` nach `storage/app/tenants/deleted/<slug>-<zeit>.dump` gesichert (ein Ordner, den nur der Benutzer der Anwendung öffnen darf, die Datei `0600`; `TenancyServiceProvider::keep_deleted_in` nennt einen anderen), dann wird die Datenbank mit ihrer Rolle gelöscht, dann seine Zeilen. Scheitert die Sicherung, wird nichts gelöscht: Der Mandant ist wieder gesperrt, mit dem Grund in `Tenant::failure`. Eine Sicherung stellt `pg_restore --create` wieder her; alte Sicherungen entfernen, wie es die Backups erlauben. `pg_dump` muss im `PATH` liegen, in der Hauptversion des Servers oder neuer.
 
+Was die Anwendung außerhalb der Datenbank von einem Mandanten aufbewahrt, etwa seine Dateien, kennt das Paket nicht. Sind Datenbank und Rolle gelöscht, und bevor die Zeilen gehen, löst es `TenantDeleted { tenant_id, slug }` aus; ein Listener entfernt den Rest, am besten, indem er einen Job einreiht:
+
+```rust,ignore
+#[listener]
+async fn delete_its_files(deleted: Event<TenantDeleted>) -> laravel::Result<()> {
+    DeleteTenantFiles { tenant_id: deleted.tenant_id }.dispatch().await
+}
+```
+
+Scheitert ein Listener, bleibt der Mandant `deleting`, mit dem Grund in `Tenant::failure`, und erneutes Löschen löst das Ereignis erneut aus: Ein Listener darf beim zweiten Mal keinen Schaden anrichten, so wie das Löschen eines schon fehlenden Ordners keinen anrichtet. Das Ereignis kommt, wo das Löschen läuft, auf dem Worker der Queue `tenancy` unten; ein Job erledigt die Arbeit also auf der eigenen Queue der Anwendung.
+
 Anlegen und Löschen von einer Seite aus laufen in den Jobs `ProvisionTenant`, `DeleteTenant` und `DiscardTenant` auf der Queue `tenancy` (`QUEUE`). Sie bekommt einen eigenen Worker, außer der Konsole den einzigen Prozess mit `TENANCY_PROVISION_DATABASE_URL`:
 
 ```sh

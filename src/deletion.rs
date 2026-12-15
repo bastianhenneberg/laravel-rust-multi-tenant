@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use laravel::config::database::Source;
 use laravel::console::{Console, command};
 use laravel::db;
+use laravel::event::Event;
 use laravel::process::Process;
 use laravel::queue::{Queueable, job};
 use laravel::time::Dates;
@@ -161,7 +162,36 @@ async fn erase(id: i64) -> laravel::Result<()> {
             ),
         ));
     }
+    if let Err(error) = (TenantDeleted {
+        tenant_id: tenant.id,
+        slug: tenant.slug.clone(),
+    })
+    .dispatch()
+    .await
+    {
+        lock.release().await;
+        return Err(error.context(format!(
+            "tenant `{}` isn't deleted yet: its database and role are gone, but a listener of `TenantDeleted` failed; \
+             deleting it again dispatches it again",
+            tenant.slug
+        )));
+    }
     finish(lock, &tenant).await
+}
+
+/// A tenant's database and role are gone; its rows go right after. For what the application keeps of the tenant
+/// elsewhere, such as its files: a listener removes them, best by queueing a job.
+///
+/// When a listener fails, the tenant stays being deleted with why, and deleting it again dispatches the event again:
+/// a listener has to do no harm the second time, as deleting a folder that is gone already doesn't.
+#[derive(Debug, Clone, Event)]
+#[event(at_dispatch)]
+#[non_exhaustive]
+pub struct TenantDeleted {
+    /// The tenant's id, which named its connection.
+    pub tenant_id: i64,
+    /// Its slug.
+    pub slug: String,
 }
 
 /// Removes the tenant's rows and forgets its connection.

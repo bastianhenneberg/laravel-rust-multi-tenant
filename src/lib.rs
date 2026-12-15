@@ -53,7 +53,7 @@ use laravel::foundation::ServiceProvider;
 use laravel::prelude::Router;
 
 pub use connection::{connection_name, forget};
-pub use deletion::{DeleteTenant, delete, delete_queued};
+pub use deletion::{DeleteTenant, TenantDeleted, delete, delete_queued};
 pub use domains::{CheckDomain, DomainChecks, DomainLapsed, PROOF_LABEL, Verification};
 pub use operation::{NewTenantInput, TenantFilter};
 pub use operator::{TenantAction, TenantChange, TenantChoice, TenantOperator, TenantSetting, is_central};
