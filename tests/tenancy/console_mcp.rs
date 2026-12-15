@@ -1,13 +1,14 @@
 //! The console's tools for MCP clients: for the same people as the pages, through the same functions, and asking for
 //! the right before they read a single argument.
 
+use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::update;
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel_rust_api_tokens::{Abilities, Ability, ApiTokensServiceProvider, HasApiTokens, USER};
-use laravel_rust_mcp_access::{Access, McpAccessServiceProvider, McpArea, McpHolder, NewToken, Notice, issue};
+use laravel_rust_mcp_access::{Access, McpAccessServiceProvider, McpArea, McpHolder, NewToken, Notice, Reach, issue};
 use laravel_rust_multi_tenant::mcp::{TenantHolder, tools};
 use laravel_rust_multi_tenant::{DeleteTenant, ProvisionTenant, Tenant, TenantStatus, run};
 use serde_json::Value;
@@ -64,7 +65,7 @@ impl McpHolder for User {
     }
 
     // Every token holder reaches the area, so that the tools alone keep out whoever may not use them.
-    fn may_reach(&self, _: Operations) -> impl Future<Output = laravel::Result<bool>> + Send {
+    fn may_reach(&self, _: Operations, _: Reach<'_>) -> impl Future<Output = laravel::Result<bool>> + Send {
         std::future::ready(Ok(true))
     }
 
@@ -320,6 +321,71 @@ async fn the_tools_do_what_the_pages_do(app: Application) -> laravel::Result<()>
 
     let actions: Vec<_> = noted().await.into_iter().map(|(action, ..)| action).collect();
     assert_eq!(actions, ["tenants.created", "tenants.suspended", "tenants.deleted"]);
+    Ok(())
+}
+
+/// Has the next change noted fail as the database ends a transaction for a conflict with another, once.
+async fn conflict_once() {
+    db::query!("CREATE SEQUENCE IF NOT EXISTS conflicts")
+        .unprepared()
+        .await
+        .unwrap();
+    db::query!("SELECT setval('conflicts', 1, false)")
+        .unprepared()
+        .await
+        .unwrap();
+}
+
+#[laravel::test(app = create)]
+async fn a_call_the_database_ends_for_a_conflict_runs_again_without_doing_anything_twice(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let token = token(&ada).await?;
+    let acme = tenant_row("acme", TenantStatus::Suspended).await;
+    let queue = queue::fake();
+
+    conflict_once().await;
+    let created = call(
+        &app,
+        &token,
+        "tenant_create",
+        json!({ "slug": "globex", "name": "Globex" }),
+    )
+    .await;
+    conflict_once().await;
+    let added = call(
+        &app,
+        &token,
+        "tenant_domain_add",
+        json!({ "tenant": acme.id, "host": "shop.acme.example" }),
+    )
+    .await;
+    conflict_once().await;
+    let deleted = call(
+        &app,
+        &token,
+        "tenant_delete",
+        json!({ "tenant": acme.id, "confirmation": "acme" }),
+    )
+    .await;
+
+    assert_eq!(created["isError"], json!(false), "{created}");
+    assert_eq!(added["isError"], json!(false), "{added}");
+    assert_eq!(deleted["structuredContent"], json!({ "queued": true }), "{deleted}");
+    assert_eq!(Tenant::query().filter(Tenant::slug.eq("globex")).count().await?, 1);
+    assert_eq!(
+        laravel_rust_multi_tenant::TenantDomain::query()
+            .filter(laravel_rust_multi_tenant::TenantDomain::host.eq("shop.acme.example"))
+            .count()
+            .await?,
+        1
+    );
+    assert_eq!(status_of(acme.id).await, TenantStatus::Deleting);
+    queue.assert_pushed_times::<ProvisionTenant>(1);
+    queue.assert_pushed_times::<DeleteTenant>(1);
+    let actions: Vec<_> = noted().await.into_iter().map(|(action, ..)| action).collect();
+    assert_eq!(actions, ["tenants.created", "tenants.domain_added", "tenants.deleted"]);
     Ok(())
 }
 

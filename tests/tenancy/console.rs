@@ -60,6 +60,7 @@ impl TenantOperator for User {
     }
 
     async fn noted(&self, change: TenantChange) -> laravel::Result<()> {
+        end_for_a_conflict_if_asked().await?;
         db::table("noted_changes")
             .insert(values! {
                 action: change.action.name(),
@@ -171,6 +172,23 @@ impl inertia::Middleware for Pages {
             page.body()
         )))
     }
+}
+
+/// Fails with PostgreSQL's serialization failure when `console_mcp::conflict_once` asked for one. A sequence, as its
+/// count stays when the transaction that drew from it is rolled back.
+async fn end_for_a_conflict_if_asked() -> laravel::Result<()> {
+    let asked = db::query!("SELECT to_regclass('conflicts') IS NOT NULL")
+        .scalar::<bool>()
+        .await?;
+    if asked == Some(true) {
+        db::query!(
+            "DO $$ BEGIN IF nextval('conflicts') = 1 THEN \
+             RAISE EXCEPTION 'a conflict with another' USING ERRCODE = '40001'; END IF; END $$"
+        )
+        .unprepared()
+        .await?;
+    }
+    Ok(())
 }
 
 /// What the console told the application, oldest first: action, field, old, new.
