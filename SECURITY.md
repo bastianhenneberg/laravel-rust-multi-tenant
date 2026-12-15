@@ -13,9 +13,9 @@ Until 1.0, security fixes go to the latest minor release only. A fix comes as a 
 ## Reporting a vulnerability
 
 Please don't report a vulnerability in a public issue, pull request or discussion. Report it privately through
-GitHub instead: open the [Security tab](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/security) and choose
-[Report a vulnerability](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/security/advisories/new). Only the maintainers
-see your report.
+GitHub instead: open the [Security tab](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/security) and
+choose [Report a vulnerability](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/security/advisories/new).
+Only the maintainers see your report.
 
 A good report contains:
 

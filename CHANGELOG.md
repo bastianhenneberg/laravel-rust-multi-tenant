@@ -3,7 +3,7 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.1.0 – 2026-12-15
 
 ### Added
 
@@ -59,8 +59,8 @@ All notable changes to this crate are documented here. The format follows
   holding that URL makes itself not dumpable when it boots, so no process of the same user reads it from
   `/proc/<pid>/environ`; a program it starts doesn't get it: a tenant's process starts without it, `pg_dump` with only
   `PATH`, `HOME` and the language of the environment.
-- The console: `routes` (pages with the feature `ui` and `laravel multi-tenant:ui`, JSON without it) and, with the feature
-  `mcp`, `mcp::tools` and `mcp::TenantHolder`, for whom `TenantOperator::may_operate_tenants` says yes, at the
+- The console: `routes` (pages with the feature `ui` and `laravel multi-tenant:ui`, JSON without it) and, with the
+  feature `mcp`, `mcp::tools` and `mcp::TenantHolder`, for whom `TenantOperator::may_operate_tenants` says yes, at the
   application's own hosts only. `is_central`, for what of the application belongs to the whole installation.
   `TenantOperator::noted` hears of every change (`TenantChange`, `TenantAction`);
   `TenantSetting` and `TenantChoice` let the console set what the application offers, in the tenant's scope.

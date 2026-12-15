@@ -4,7 +4,7 @@ Mandanten für Anwendungen mit [Laravel for Rust](https://laravel.com/rust/docs)
 
 Dies ist ein Community-Paket. Es wird nicht von Laravel gebaut, gepflegt oder empfohlen. English: [README.md](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/README.md).
 
-**Unveröffentlicht.** Das Paket entsteht gerade; seine API ändert sich vor der ersten Veröffentlichung. Sicherheitslücken bitte vertraulich melden, wie in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/SECURITY.md) beschrieben.
+**Frühe Version.** Dieses Paket ist jung, seine API kann sich bis 1.0 noch ändern. Die Versionen folgen semver: Eine Änderung, die bestehenden Code bricht, kommt mit einer neuen Minor-Version (0.x) und einem Eintrag in CHANGELOG.md. Sicherheitslücken bitte vertraulich melden, wie in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/SECURITY.md) beschrieben.
 
 ```rust,ignore
 use laravel_rust_multi_tenant::TenancyServiceProvider;
