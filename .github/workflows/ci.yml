@@ -44,7 +44,7 @@ jobs:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - name: Rust version
               run: echo "RUST_VERSION=$(cat .github/rust-version)" >> "$GITHUB_ENV"
-            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+            - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
               with:
                   toolchain: ${{ env.RUST_VERSION }}
                   components: rustfmt, clippy
@@ -97,7 +97,7 @@ jobs:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - name: Rust version
               run: echo "RUST_VERSION=$(cat .github/rust-version)" >> "$GITHUB_ENV"
-            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+            - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
               with:
                   toolchain: ${{ env.RUST_VERSION }}
                   components: clippy
@@ -139,7 +139,7 @@ jobs:
             DATABASE_URL: postgres://postgres:postgres@localhost:5432/laravel
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+            - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
               with:
                   toolchain: stable
                   components: clippy
@@ -171,7 +171,7 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+            - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
               with:
                   toolchain: '1.99'
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -187,7 +187,7 @@ jobs:
               with:
                   # The image brings Rust 1.85, too old for edition 2024 crates.
                   rust-version: '1.99'
-            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+            - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
               with:
                   toolchain: '1.99'
             - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
