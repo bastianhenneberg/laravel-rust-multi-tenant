@@ -160,8 +160,10 @@ impl TenancyServiceProvider {
         self
     }
 
-    /// The names `/tenancy/tls-ask` turns down each second at most, 20 unless set; past that it answers `429`, which a
-    /// web server takes as no. An application's own host and a tenant's are answered however many names come.
+    /// The names `/tenancy/tls-ask` turns down each second at most, in each process of the application, 20 unless set;
+    /// past that it answers `429`, which a web server takes as no, without asking the database about each name. An
+    /// application's own host and a tenant's are answered however many names come, except in the first flood after
+    /// the process started while a database that answers slowly reads the hosts for the first time.
     #[must_use]
     pub const fn tls_asks_per_second(mut self, asks: u32) -> Self {
         self.tls_asks_per_second = Some(asks);
@@ -292,6 +294,7 @@ impl ServiceProvider for TenancyServiceProvider {
                 .without_overlapping();
             framework_gaps::trusted_hosts::replace(app);
             app.middleware().prepend(identify::IdentifyTenant);
+            app.instance(identify::TlsAsks::default());
         }
     }
 

@@ -1,6 +1,8 @@
 //! A request runs as the tenant whose verified host it is made to; the application's own host runs as nobody; every
 //! other host answers `404`.
 
+use std::sync::atomic::Ordering;
+
 use laravel::testing::prelude::*;
 use serde_json::json;
 
@@ -223,6 +225,90 @@ async fn a_flood_of_made_up_names_holds_up_no_certificate_of_a_tenant(app: Appli
     assert_eq!(common::tls_asked(&app, "acme.central.test").await, 200);
     assert_eq!(common::tls_asked(&app, CENTRAL).await, 200);
     assert_eq!(common::tls_asked(&app, "evil-6.test").await, 429);
+}
+
+#[laravel::test(app = common::with_few_tls_asks)]
+async fn past_the_limit_no_made_up_name_costs_a_query_of_its_own(app: Application) {
+    common::tenant_row("acme", TenantStatus::Active).await;
+    app.freeze_second();
+    let queries = common::count_queries();
+    let mut flood = Vec::new();
+    for name in 1..=20 {
+        flood.push(common::tls_asked(&app, &format!("evil-{name}.test")).await);
+    }
+    let after_the_flood = queries.load(Ordering::SeqCst);
+    let acme = common::tls_asked(&app, "acme.central.test").await;
+
+    assert_eq!(flood[0], 404);
+    assert!(flood[1..].iter().all(|&status| status == 429));
+    // The first name's lookup, then the hosts that answer, read once for the second.
+    assert_eq!(after_the_flood, 2);
+    assert_eq!(acme, 200);
+    assert_eq!(queries.load(Ordering::SeqCst), 2);
+}
+
+#[laravel::test(app = common::with_few_tls_asks)]
+async fn in_a_flood_only_a_host_that_answers_gets_a_certificate_and_a_new_one_counts_the_next_second(app: Application) {
+    let acme = common::tenant_row("acme", TenantStatus::Active).await;
+    common::tenant_row("halt", TenantStatus::Suspended).await;
+    common::tenant_row("neu", TenantStatus::Provisioning).await;
+    acme.add_domain("pending.zertifikat.test").await.unwrap();
+    app.freeze_second();
+    assert_eq!(common::tls_asked(&app, "evil.test").await, 404);
+
+    let in_the_flood = [
+        common::tls_asked(&app, "acme.central.test").await,
+        common::tls_asked(&app, "ACME.central.test.").await,
+        common::tls_asked(&app, "halt.central.test").await,
+        common::tls_asked(&app, "neu.central.test").await,
+        common::tls_asked(&app, "pending.zertifikat.test").await,
+        common::tls_asked(&app, "").await,
+    ];
+    common::tenant_row("later", TenantStatus::Active).await;
+    let later_this_second = common::tls_asked(&app, "later.central.test").await;
+    app.travel(1.second());
+    let next_second = common::tls_asked(&app, "later.central.test").await;
+
+    assert_eq!(in_the_flood, [200, 200, 429, 429, 429, 429]);
+    assert_eq!(later_this_second, 429);
+    assert_eq!(next_second, 200);
+}
+
+#[laravel::test(app = common::with_few_tls_asks)]
+async fn names_asked_at_the_same_time_in_a_flood_wait_for_one_reading_of_the_hosts(app: Application) {
+    common::tenant_row("acme", TenantStatus::Active).await;
+    app.freeze_second();
+    assert_eq!(common::tls_asked(&app, "evil-0.test").await, 404);
+    let queries = common::count_queries();
+
+    let mut names: Vec<String> = (1..=50).map(|n| format!("evil-{n}.test")).collect();
+    names.push("acme.central.test".to_owned());
+    let answers = common::all_at_once(names.iter().map(|name| common::tls_asked(&app, name)).collect()).await;
+
+    assert_eq!(answers.iter().filter(|&&status| status == 429).count(), 50);
+    assert_eq!(answers.last(), Some(&200));
+    assert_eq!(queries.load(Ordering::SeqCst), 1);
+}
+
+#[laravel::test(app = common::with_few_tls_asks)]
+async fn in_a_lasting_flood_a_tenant_suspended_meanwhile_gets_no_certificate_the_next_second(app: Application) {
+    let mut acme = common::tenant_row("acme", TenantStatus::Active).await;
+    app.freeze_second();
+    assert_eq!(common::tls_asked(&app, "evil-1.test").await, 404);
+    let before = common::tls_asked(&app, "acme.central.test").await;
+
+    update!(acme {
+        status: TenantStatus::Suspended
+    })
+    .await
+    .unwrap();
+    common::tenant_row("later", TenantStatus::Active).await;
+    app.travel(1.second());
+    assert_eq!(common::tls_asked(&app, "evil-2.test").await, 404);
+    let suspended = common::tls_asked(&app, "acme.central.test").await;
+    let later = common::tls_asked(&app, "later.central.test").await;
+
+    assert_eq!([before, suspended, later], [200, 429, 200]);
 }
 
 /// The application with a page that keeps a count in the visitor's session and, with the console's pages, an

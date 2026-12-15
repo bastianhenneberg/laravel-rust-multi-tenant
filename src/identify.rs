@@ -1,16 +1,18 @@
 //! Which tenant a request is for: the one that answers at its host.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use laravel::axum::extract::ConnectInfo;
 use laravel::http::{Method, Middleware, Next, Redirect, Request, Response};
-use laravel::rate_limit::{self, Limit};
 
 use crate::connection::register;
 use crate::domains::host_name;
-use crate::scope::serve;
+use crate::scope::{central, serve};
 use crate::settings::Settings;
-use crate::{Tenant, TenantStatus};
+use crate::{Tenant, TenantDomain, TenantStatus};
 
 /// The path at which the web server asks whether it may get a certificate for a host.
 pub(crate) const TLS_ASK: &str = "/tenancy/tls-ask";
@@ -95,6 +97,12 @@ fn is_loopback_authority(authority: &str) -> bool {
 /// active tenant, however many other names are asked at the same time. `404` for every other name, and `429` once too
 /// many of those come in a second, so that a client trying made-up names at the web server can't hold up a tenant's
 /// certificate, while its flood ends at the limit.
+///
+/// Up to the limit, each name is one query, so a host verified a moment ago counts at once. Past it, no name costs a
+/// query of its own: the names are looked up among the hosts that answer, read once a second at most. While they are
+/// being read, a host among those read last is answered at once; any other name waits for the reading.
+/// The first flood after the process started, while a database that answers slowly reads the hosts for the first
+/// time, is the one in which an active tenant's host can be turned down too.
 async fn tls_ask(request: &Request, settings: &Settings) -> laravel::Result<Response> {
     let asked = request
         .uri()
@@ -109,14 +117,153 @@ async fn tls_ask(request: &Request, settings: &Settings) -> laravel::Result<Resp
     if settings.is_central(&asked.trim().trim_end_matches('.').to_ascii_lowercase()) {
         return Ok(Response::new(()));
     }
-    let refusal = match host_name(&asked) {
+    let asks = laravel::resolve::<TlsAsks>().await?;
+    let second = laravel::now().timestamp().as_second();
+    let host = host_name(&asked);
+    if asks.is_flooded(second, settings.tls_asks_per_second) {
+        let answers = match &host {
+            Ok(host) => asks.answers(second, host).await?,
+            Err(_) => false,
+        };
+        return if answers {
+            Ok(Response::new(()))
+        } else {
+            Err(laravel::abort(429).context(format!("too many names asked: `{asked}` is turned down unread")))
+        };
+    }
+    let refusal = match host {
         Ok(host) => match Tenant::serving(&host).await? {
             Some(tenant) if tenant.status == TenantStatus::Active => return Ok(Response::new(())),
             _ => format!("no active tenant answers at `{host}`"),
         },
         Err(_) => format!("`{asked}` is no host name"),
     };
-    rate_limit::attempt("tenancy:tls-ask", Limit::per_second(settings.tls_asks_per_second)).await??;
+    asks.refused(second);
 
     Err(laravel::abort(404).context(refusal))
+}
+
+/// The web server's questions this process turned down in the current second, and the hosts that answered when a
+/// flood of them last needed to know: an instance in the container, so neither costs the database a query per name.
+#[derive(Debug, Default)]
+pub(crate) struct TlsAsks {
+    state: Mutex<AskState>,
+    reading: tokio::sync::Mutex<()>,
+}
+
+/// How long a name in a flood that isn't among the hosts read last waits for the hosts another question is reading,
+/// before it is turned down: a slow database holds up no question longer, and Caddy asks again with the next
+/// handshake.
+const READING_WAIT: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Default)]
+struct AskState {
+    second: i64,
+    refused: u32,
+    answering: Option<(i64, Arc<HashSet<String>>)>,
+}
+
+impl TlsAsks {
+    /// Whether this second's refusals reached `limit`.
+    fn is_flooded(&self, second: i64, limit: u32) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.second == second && state.refused >= limit
+    }
+
+    /// Counts a name turned down in `second`.
+    fn refused(&self, second: i64) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.second != second {
+            state.second = second;
+            state.refused = 0;
+        }
+        state.refused = state.refused.saturating_add(1);
+    }
+
+    /// Whether `host` is a verified host of an active tenant, as read in `second`. One question reads the hosts; one
+    /// asked meanwhile is answered from the hosts read last when `host` is among them, and otherwise waits for the
+    /// reading, `false` when it doesn't come within [`READING_WAIT`].
+    async fn answers(&self, second: i64, host: &str) -> laravel::Result<bool> {
+        if let Some(hosts) = self.read_in(second) {
+            return Ok(hosts.contains(host));
+        }
+        let _reading = match self.reading.try_lock() {
+            Ok(reading) => reading,
+            Err(_) if self.read_last().is_some_and(|hosts| hosts.contains(host)) => return Ok(true),
+            Err(_) => match tokio::time::timeout(READING_WAIT, self.reading.lock()).await {
+                Ok(reading) => reading,
+                Err(_) => return Ok(false),
+            },
+        };
+        if let Some(hosts) = self.read_in(second) {
+            return Ok(hosts.contains(host));
+        }
+        let hosts: Arc<HashSet<String>> = Arc::new(
+            central(
+                TenantDomain::query()
+                    .filter(!TenantDomain::verified_at.is_null())
+                    .has_where(TenantDomain::tenant, Tenant::status.eq(TenantStatus::Active))
+                    .get(),
+            )
+            .await?
+            .into_iter()
+            .map(|domain| domain.host)
+            .collect(),
+        );
+        let answers = hosts.contains(host);
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).answering = Some((second, hosts));
+        Ok(answers)
+    }
+
+    /// The hosts read in `second`, if they were.
+    fn read_in(&self, second: i64) -> Option<Arc<HashSet<String>>> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .answering
+            .as_ref()
+            .filter(|(read_at, _)| *read_at == second)
+            .map(|(_, hosts)| Arc::clone(hosts))
+    }
+
+    /// The hosts read last, in whichever second.
+    fn read_last(&self) -> Option<Arc<HashSet<String>>> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.answering.as_ref().map(|(_, hosts)| Arc::clone(hosts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_in_second_6(hosts: &[&str]) -> TlsAsks {
+        let asks = TlsAsks::default();
+        let hosts = hosts.iter().map(|&host| host.to_owned()).collect();
+        asks.state.lock().unwrap().answering = Some((6, Arc::new(hosts)));
+        asks
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_not_read_last_waits_a_second_at_most_for_the_hosts_another_question_is_reading() {
+        let asks = read_in_second_6(&["acme.example.test"]);
+        let _another_is_reading = asks.reading.lock().await;
+        let started = tokio::time::Instant::now();
+
+        let answers = asks.answers(7, "evil.test").await.unwrap();
+
+        assert!(!answers);
+        assert_eq!(started.elapsed(), READING_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_read_last_is_answered_at_once_while_another_question_reads_the_hosts() {
+        let asks = read_in_second_6(&["acme.example.test"]);
+        let _another_is_reading = asks.reading.lock().await;
+        let started = tokio::time::Instant::now();
+
+        let answers = asks.answers(7, "acme.example.test").await.unwrap();
+
+        assert!(answers);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
 }

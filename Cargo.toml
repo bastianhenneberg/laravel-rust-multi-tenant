@@ -39,6 +39,9 @@ url = "2"
 # for TXT. Without its default features: no DNSSEC and no encrypted transports, only the system's name servers over
 # tokio. The tests' name server uses the `proto` it brings along.
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["system-config", "tokio"] }
+# tokio (MIT, the framework's runtime, already in the build): in a flood of names at tls-ask, one question reads the
+# hosts that answer while the others wait for it, at most a second, as the framework has no such lock or timeout.
+tokio = { version = "1", features = ["sync", "time"] }
 
 # serde_json (MIT/Apache-2.0) comes with the framework: the MCP tools read their arguments and answer as JSON values.
 # Only with the `mcp` feature.
@@ -76,6 +79,8 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 serde_json = "1"
 # The tokens the tests of the MCP tools sign in with, as an application issues them.
 laravel-rust-api-tokens = "0.6"
+# The runtime with its paused clock, for the unit test of how long a question in a flood waits.
+tokio = { version = "1", features = ["macros", "rt", "sync", "test-util", "time"] }
 # A folder of each test's own for the files its processes leave, which goes with the test.
 tempfile = "3"
 # With `redis`, so the tests see a Redis store refused.

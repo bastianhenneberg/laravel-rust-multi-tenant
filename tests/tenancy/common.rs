@@ -1,8 +1,10 @@
 //! A small application with tenants, and tenants with databases of their own on the test's PostgreSQL server.
 
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::Poll;
 
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, AssertSqlSafe, Connection};
@@ -105,6 +107,38 @@ pub async fn tenant_row(slug: &str, status: TenantStatus) -> Tenant {
     .await
     .unwrap();
     tenant
+}
+
+/// How many queries the application makes from now on, on any connection.
+pub fn count_queries() -> std::sync::Arc<AtomicUsize> {
+    let count = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&count);
+    db::manager().listen(move |_: &db::QueryInfo| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    count
+}
+
+/// What the futures give, polled together as requests that come in at the same time are.
+pub async fn all_at_once<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut pending: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
+    let mut done: Vec<Option<F::Output>> = pending.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        for (future, output) in pending.iter_mut().zip(done.iter_mut()) {
+            if output.is_none()
+                && let Poll::Ready(value) = future.as_mut().poll(cx)
+            {
+                *output = Some(value);
+            }
+        }
+        if done.iter().all(Option::is_some) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    done.into_iter().flatten().collect()
 }
 
 /// What `tls-ask` answers about `domain`, asked as the web server asks.
