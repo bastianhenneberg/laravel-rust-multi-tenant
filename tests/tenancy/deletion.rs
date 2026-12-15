@@ -6,7 +6,7 @@ use laravel::testing::prelude::*;
 
 use laravel_rust_tenants::{NewTenant, Tenant, TenantDomain, TenantStatus};
 
-use crate::common::{self, Markers};
+use crate::common::{self, Markers, bounded};
 use crate::provision::{Provisioning, opens, tenant};
 
 /// Makes an active tenant `slug`, then suspends it.
@@ -143,7 +143,7 @@ async fn a_queued_delete_answers_404_at_once_and_is_done_by_the_central_worker(a
         .header("host", "queued.tenants.test")
         .await
         .assert_not_found();
-    app.command("queue:work --queue=tenancy --stop-when-empty")
+    bounded(app.command("queue:work --queue=tenancy --stop-when-empty"))
         .await
         .assert_successful();
     assert_eq!(dumps_of("queued").len(), 1);
@@ -165,7 +165,7 @@ async fn a_queued_delete_of_a_tenant_no_longer_being_deleted_drops_nothing(app: 
         .await
         .unwrap();
 
-    app.command("queue:work --queue=tenancy --stop-when-empty")
+    bounded(app.command("queue:work --queue=tenancy --stop-when-empty"))
         .await
         .assert_successful();
 

@@ -227,9 +227,7 @@ async fn assert_nothing_made(provisioning: &Provisioning) {
 async fn a_new_tenant_gets_a_database_and_role_of_its_own_migrated_and_set_up(app: Application) {
     let provisioning = Provisioning::make(&app).await;
 
-    let made = app
-        .command("tenants:create acme --name \"Acme GmbH\" --admin chef@acme.test")
-        .await;
+    let made = bounded(app.command("tenants:create acme --name \"Acme GmbH\" --admin chef@acme.test")).await;
 
     let acme = tenant("acme").await;
     made.assert_successful()
@@ -521,7 +519,7 @@ async fn a_queued_tenant_is_listed_while_it_is_made_and_made_by_the_central_work
     assert_eq!(tenant("acme").await.status, TenantStatus::Provisioning);
     assert_eq!(provisioning.databases().await, 0, "nothing made before the worker");
     assert_eq!(refused.unwrap_err().status(), 422);
-    app.command("queue:work --queue=default --stop-when-empty")
+    bounded(app.command("queue:work --queue=default --stop-when-empty"))
         .await
         .assert_successful();
     assert_eq!(
@@ -530,7 +528,7 @@ async fn a_queued_tenant_is_listed_while_it_is_made_and_made_by_the_central_work
         "not on the default queue"
     );
 
-    app.command("queue:work --queue=tenancy --stop-when-empty")
+    bounded(app.command("queue:work --queue=tenancy --stop-when-empty"))
         .await
         .assert_successful();
 
@@ -550,7 +548,7 @@ async fn a_queued_tenant_that_fails_keeps_its_row_with_why_until_it_is_discarded
         .await
         .unwrap();
 
-    app.command("queue:work --queue=tenancy --stop-when-empty").await;
+    bounded(app.command("queue:work --queue=tenancy --stop-when-empty")).await;
 
     let acme = tenant("acme").await;
     assert_eq!(acme.status, TenantStatus::Provisioning);
