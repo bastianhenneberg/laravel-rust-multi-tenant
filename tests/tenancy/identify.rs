@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use laravel::testing::prelude::*;
 use serde_json::json;
 
+use laravel::http::{Next, middleware};
 use laravel::model::update;
 use laravel_rust_multi_tenant::{Tenant, TenantStatus};
 
@@ -198,6 +199,40 @@ async fn only_the_web_server_itself_may_ask(app: Application) {
     forwarded.assert_status(404);
     forwarded_for.assert_status(404);
     posted.assert_status(404);
+}
+
+/// Gives a refusal nothing has rendered yet a page of its own, as one in the visitor's language would be.
+#[middleware]
+async fn renders_a_refusal(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    if response.headers().contains_key("content-type") {
+        return response;
+    }
+    (
+        response.status(),
+        format!("refused with {}", response.status().as_u16()),
+    )
+        .into_response()
+}
+
+fn with_a_middleware_placed_first() -> Application {
+    common::configure_with(laravel_rust_multi_tenant::TenancyServiceProvider::new)
+        .with_middleware(|middleware, _| {
+            middleware.prepend(renders_a_refusal);
+        })
+        .refresh_database()
+        .create()
+}
+
+#[laravel::test(app = with_a_middleware_placed_first)]
+async fn a_middleware_the_application_places_first_renders_the_refusal_of_a_host(app: Application) {
+    common::tenant_row("halt", TenantStatus::Suspended).await;
+
+    let unknown = app.get("/api/whoami").header("host", "evil.test").await;
+    let suspended = app.get("/api/whoami").header("host", "halt.central.test").await;
+
+    unknown.assert_status(404).assert_see("refused with 404");
+    suspended.assert_status(503).assert_see("refused with 503");
 }
 
 #[laravel::test(app = common::with_few_tls_asks)]

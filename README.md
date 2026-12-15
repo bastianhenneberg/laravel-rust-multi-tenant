@@ -44,6 +44,44 @@ cargo add laravel-rust-multi-tenant
 
 The provider replaces the framework's host check (`TrustHosts`, see [Framework gaps](#framework-gaps)) with its own middleware at the start of the global middleware, so an unknown host is turned away before CORS or anything else answers it. Global middleware your application adds runs inside the tenant's scope, unless it prepends it: then it runs before the tenant is known.
 
+### Error pages in the visitor's language
+
+The tenant is found by the first global middleware, so an unknown host (`404`) or a suspended tenant (`503`) is turned away before the application's language middleware runs. The framework renders that refusal's page, `errors/404.html` or `errors/503.html`, after all middleware, outside of any language, so the page shows the bare keys of its texts. Place a middleware first that renders the refusal itself, in the visitor's language, such as with laravel-rust-localization:
+
+```rust,ignore
+use laravel::http::{Next, middleware};
+use laravel::prelude::*;
+use laravel_rust_localization::{Detector, Scope, Translator};
+
+/// The refusal of a host, rendered in the visitor's language.
+#[middleware]
+async fn refusals_in_the_visitors_language(request: Request, next: Next) -> laravel::Result<Response> {
+    let translator = laravel::resolve::<Translator>().await?;
+    let detector = laravel::resolve::<Detector>().await?;
+    let scope = Scope::new((*translator).clone(), detector.detect(&request).locale)
+        .with_supported(detector.supported().to_vec());
+    let page = !request.expects_json();
+    let response = next.run(request).await;
+
+    let status = response.status();
+    let page_name = match status {
+        StatusCode::NOT_FOUND => "errors.404",
+        StatusCode::SERVICE_UNAVAILABLE => "errors.503",
+        _ => return Ok(response),
+    };
+    if !page || response.headers().contains_key("content-type") {
+        return Ok(response);
+    }
+
+    Ok(scope.run(async move { (status, view(page_name, ())).into_response() }).await)
+}
+
+// In `with_middleware`, which runs after the providers: before the package's check.
+middleware.prepend(refusals_in_the_visitors_language);
+```
+
+The application's `with_middleware` runs after the providers, so `prepend` there puts it before the package's check. A refusal comes to it not yet rendered, without a `Content-Type`; a page a route rendered has one and passes. A JSON client keeps the framework's answer. The middleware runs for every host, also one that no tenant answers at, so it reads no database.
+
 ## 3. Migrate
 
 ```shell

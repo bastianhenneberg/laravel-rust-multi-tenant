@@ -44,6 +44,44 @@ cargo add laravel-rust-multi-tenant
 
 Der Provider ersetzt die Host-Prüfung des Frameworks (`TrustHosts`, siehe [Lücken im Framework](#lücken-im-framework)) durch seine eigene Middleware am Anfang der globalen Middleware, damit ein unbekannter Host abgewiesen wird, bevor CORS oder sonst etwas antwortet. Globale Middleware deiner Anwendung läuft im Scope des Mandanten, außer sie wird vorangestellt: dann läuft sie, bevor der Mandant bekannt ist.
 
+### Fehlerseiten in der Sprache des Besuchers
+
+Den Mandanten findet die erste globale Middleware, ein unbekannter Host (`404`) oder ein gesperrter Mandant (`503`) wird also abgewiesen, bevor die Sprach-Middleware der Anwendung läuft. Die Seite dieser Abweisung, `errors/404.html` oder `errors/503.html`, rendert das Framework nach aller Middleware, außerhalb jeder Sprache, und sie zeigt die bloßen Schlüssel ihrer Texte. Stelle eine Middleware voran, die die Abweisung selbst rendert, in der Sprache des Besuchers, etwa mit laravel-rust-localization:
+
+```rust,ignore
+use laravel::http::{Next, middleware};
+use laravel::prelude::*;
+use laravel_rust_localization::{Detector, Scope, Translator};
+
+/// The refusal of a host, rendered in the visitor's language.
+#[middleware]
+async fn refusals_in_the_visitors_language(request: Request, next: Next) -> laravel::Result<Response> {
+    let translator = laravel::resolve::<Translator>().await?;
+    let detector = laravel::resolve::<Detector>().await?;
+    let scope = Scope::new((*translator).clone(), detector.detect(&request).locale)
+        .with_supported(detector.supported().to_vec());
+    let page = !request.expects_json();
+    let response = next.run(request).await;
+
+    let status = response.status();
+    let page_name = match status {
+        StatusCode::NOT_FOUND => "errors.404",
+        StatusCode::SERVICE_UNAVAILABLE => "errors.503",
+        _ => return Ok(response),
+    };
+    if !page || response.headers().contains_key("content-type") {
+        return Ok(response);
+    }
+
+    Ok(scope.run(async move { (status, view(page_name, ())).into_response() }).await)
+}
+
+// In `with_middleware`, which runs after the providers: before the package's check.
+middleware.prepend(refusals_in_the_visitors_language);
+```
+
+`with_middleware` der Anwendung läuft nach den Providern, `prepend` dort setzt sie also vor die Prüfung des Pakets. Eine Abweisung kommt bei ihr noch ungerendert an, ohne `Content-Type`; eine Seite, die eine Route gerendert hat, trägt einen und geht durch. Ein JSON-Client behält die Antwort des Frameworks. Die Middleware läuft für jeden Host, auch einen, an dem kein Mandant antwortet, und liest deshalb keine Datenbank.
+
 ## 3. Migrieren
 
 ```shell
