@@ -11,7 +11,7 @@ use laravel::time::Timestamp;
 
 use laravel_rust_tenants::{Tenant, connection_name, run};
 
-use crate::common::{self, Markers, TestTenant};
+use crate::common::{self, Markers, TestTenant, bounded};
 
 /// Notes who it ran as, and the link it would put in a mail.
 #[derive(Queueable)]
@@ -179,7 +179,7 @@ async fn a_tenants_database_gets_the_applications_tables_but_not_the_central_one
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
 
-    app.command("tenants:migrate")
+    bounded(app.command("tenants:migrate"))
         .await
         .assert_successful()
         .assert_error_output_contains("acme");
@@ -204,7 +204,7 @@ async fn a_job_queued_as_a_tenant_runs_in_the_tenants_process(app: Application) 
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
 
     run(&acme.tenant, async {
         WriteNote { body: "queued".into() }.dispatch().await
@@ -215,7 +215,9 @@ async fn a_job_queued_as_a_tenant_runs_in_the_tenants_process(app: Application) 
 
     assert!(wait_for_request(&acme).await.is_some(), "queueing marks the tenant");
     assert_eq!(requested_at(&globex).await, None);
-    app.command("tenants:work --stop-when-empty").await.assert_successful();
+    bounded(app.command("tenants:work --stop-when-empty"))
+        .await
+        .assert_successful();
     assert_eq!(
         notes(&acme).await,
         [
@@ -238,7 +240,7 @@ async fn without_queued_jobs_no_tenant_is_asked(app: Application) {
     laravel_rust_tenants::forget(acme.tenant.id);
     laravel::task::sleep(std::time::Duration::from_millis(200)).await;
 
-    app.command("tenants:work --stop-when-empty --recheck 0")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
         .assert_successful()
         .assert_no_output();
@@ -259,7 +261,7 @@ async fn migrating_stops_at_the_first_tenant_that_fails(app: Application) {
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
     update!(acme.tenant { db_password: "not its password" }).await.unwrap();
 
-    app.command("tenants:migrate")
+    bounded(app.command("tenants:migrate"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("tenant `acme` failed; the tenants after it weren't migrated");
@@ -282,7 +284,7 @@ async fn migrating_stops_at_the_first_tenant_that_fails(app: Application) {
 async fn a_delayed_job_has_its_tenant_looked_at_when_it_is_due(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
 
     run(&acme.tenant, async {
         WriteNote { body: "later".into() }.dispatch().delay(1.hours()).await
@@ -291,7 +293,9 @@ async fn a_delayed_job_has_its_tenant_looked_at_when_it_is_due(app: Application)
     .unwrap()
     .unwrap();
     wait_for_request(&acme).await;
-    app.command("tenants:work --stop-when-empty").await.assert_successful();
+    bounded(app.command("tenants:work --stop-when-empty"))
+        .await
+        .assert_successful();
 
     let due = requested_at(&acme).await.expect("the delayed job's time is noted");
     let in_an_hour = Timestamp::now() + 1.hours();
@@ -315,9 +319,11 @@ async fn each_tenants_scheduler_runs_as_that_tenant(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
 
-    app.command("tenants:schedule --once").await.assert_successful();
+    bounded(app.command("tenants:schedule --once"))
+        .await
+        .assert_successful();
 
     assert_eq!(notes(&acme).await, ["note of acme", "scheduled for acme"]);
     assert_eq!(notes(&globex).await, ["note of globex", "scheduled for globex"]);
@@ -325,7 +331,7 @@ async fn each_tenants_scheduler_runs_as_that_tenant(app: Application) {
         requested_at(&acme).await.is_some(),
         "the job the scheduler queued is noted"
     );
-    app.command("tenants:work --stop-when-empty --recheck 0")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
         .assert_successful();
     assert_eq!(
@@ -345,22 +351,24 @@ async fn each_tenants_scheduler_runs_as_that_tenant(app: Application) {
 async fn a_job_nothing_marked_is_found_by_the_look_at_every_tenant(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "unmarked", 0).await;
     wait_for_request(&acme).await;
     set_request(&acme, None).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     assert!(
         requested_at(&acme).await.is_some(),
         "migrating a tenant notes its next job"
     );
     set_request(&acme, None).await;
 
-    app.command("tenants:work --stop-when-empty --recheck 0")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
         .assert_successful();
     assert_eq!(jobs(&acme).await, 1, "without the look, nothing asks for a worker");
-    app.command("tenants:work --stop-when-empty").await.assert_successful();
+    bounded(app.command("tenants:work --stop-when-empty"))
+        .await
+        .assert_successful();
 
     assert_eq!(jobs(&acme).await, 0);
     acme.drop().await;
@@ -372,17 +380,17 @@ async fn a_tenant_without_a_host_holds_up_no_other(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", false).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&globex, "waiting", 0).await;
     wait_for_request(&globex).await;
     set_request(&acme, Some(Timestamp::now() - 1.minutes())).await;
 
-    app.command("tenants:work --stop-when-empty --recheck 0")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
         .assert_successful()
         .assert_error_output_contains("The worker of tenant `acme` couldn't start: tenant `acme` has no verified host");
     assert_eq!(jobs(&globex).await, 0);
-    app.command("tenants:schedule --once")
+    bounded(app.command("tenants:schedule --once"))
         .await
         .assert_successful()
         .assert_error_output_contains("The scheduler of tenant `acme` couldn't start");
@@ -400,7 +408,7 @@ async fn a_tenant_whose_database_fails_holds_up_no_other(app: Application) {
     let central = Central::make(&app).await;
     let mut acme = TestTenant::at("acme", "acme.example.test", true).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "lost", 0).await;
     dispatch(&globex, "waiting", 0).await;
     wait_for_request(&acme).await;
@@ -408,7 +416,7 @@ async fn a_tenant_whose_database_fails_holds_up_no_other(app: Application) {
     update!(acme.tenant { db_password: "not its password" }).await.unwrap();
     laravel_rust_tenants::forget(acme.tenant.id);
 
-    app.command("tenants:work --stop-when-empty --recheck 0")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
         .assert_successful()
         .assert_error_output_contains("The worker of tenant `acme` failed.");
@@ -417,7 +425,7 @@ async fn a_tenant_whose_database_fails_holds_up_no_other(app: Application) {
     assert!(again > Timestamp::now() + 30.seconds(), "{again}");
 
     set_request(&acme, None).await;
-    app.command("tenants:work --stop-when-empty")
+    bounded(app.command("tenants:work --stop-when-empty"))
         .await
         .assert_successful()
         .assert_error_output_contains("The jobs of tenant `acme` couldn't be read");
@@ -432,7 +440,7 @@ async fn a_tenant_whose_database_fails_holds_up_no_other(app: Application) {
 async fn jobs_run_on_the_queues_the_worker_is_given(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     run(&acme.tenant, async {
         WriteNote { body: "mail".into() }.dispatch().on_queue("mail").await
     })
@@ -441,12 +449,12 @@ async fn jobs_run_on_the_queues_the_worker_is_given(app: Application) {
     .unwrap();
     wait_for_request(&acme).await;
 
-    app.command("tenants:work --stop-when-empty --recheck 0")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
         .assert_successful();
     assert_eq!(jobs(&acme).await, 1);
     assert_eq!(requested_at(&acme).await, None, "a queue no worker takes asks for none");
-    app.command("tenants:work --stop-when-empty --queue mail,default")
+    bounded(app.command("tenants:work --stop-when-empty --queue mail,default"))
         .await
         .assert_successful();
 
@@ -459,7 +467,7 @@ async fn jobs_run_on_the_queues_the_worker_is_given(app: Application) {
 async fn a_reserved_job_is_looked_at_when_its_lease_ends(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "taken", 0).await;
     wait_for_request(&acme).await;
     run(&acme.tenant, async {
@@ -469,7 +477,7 @@ async fn a_reserved_job_is_looked_at_when_its_lease_ends(app: Application) {
     .unwrap()
     .unwrap();
 
-    app.command("tenants:work --stop-when-empty --recheck 0")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
         .assert_successful();
 
@@ -487,13 +495,13 @@ async fn no_more_tenants_than_allowed_run_at_once(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "slow", 700).await;
     dispatch(&globex, "slow", 700).await;
     wait_for_request(&acme).await;
     wait_for_request(&globex).await;
 
-    app.command("tenants:work --stop-when-empty --recheck 0 --processes 1")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0 --processes 1"))
         .await
         .assert_successful();
 
@@ -513,7 +521,7 @@ async fn no_more_tenants_than_allowed_run_at_once(app: Application) {
 async fn a_tenant_has_one_worker_at_a_time(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "first", 2000).await;
     wait_for_request(&acme).await;
     let tenant = acme.tenant.clone();
@@ -530,7 +538,7 @@ async fn a_tenant_has_one_worker_at_a_time(app: Application) {
         .await
     });
 
-    app.command("tenants:work --stop-when-empty --recheck 0")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
         .assert_successful();
     later.await.unwrap().unwrap().unwrap();
@@ -546,12 +554,11 @@ async fn a_tenant_has_one_worker_at_a_time(app: Application) {
 async fn stopping_stops_the_tenants_workers_and_keeps_their_jobs(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "stopped", 3000).await;
     wait_for_request(&acme).await;
 
-    app.command("tenants:work --recheck 0")
-        .sends_signal(Signal::Terminate)
+    bounded(app.command("tenants:work --recheck 0").sends_signal(Signal::Terminate))
         .await
         .assert_exit_code(130);
 
@@ -604,7 +611,7 @@ async fn a_tenants_process_is_the_tenant_on_its_own_connection_only(app: Applica
         Some("acme")
     );
     assert_eq!(elsewhere, None);
-    app.command("tenants:work")
+    bounded(app.command("tenants:work"))
         .await
         .assert_failed()
         .assert_error_output_contains("tenants:work");
@@ -702,7 +709,7 @@ async fn a_worker_that_fails_at_once_waits_before_it_is_started_again(app: Appli
     let markers = Markers::take("failing-worker");
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "stuck", 0).await;
     wait_for_request(&acme).await;
 
@@ -723,7 +730,7 @@ async fn a_scheduler_that_still_runs_is_not_started_again(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     let into_next_minute = 63 - Timestamp::now().as_second().rem_euclid(60);
 
     let ended = ends_within(
@@ -746,10 +753,10 @@ async fn a_scheduler_that_still_runs_is_not_started_again(app: Application) {
 async fn a_scheduler_past_its_time_is_stopped(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
 
     let started = std::time::Instant::now();
-    app.command("tenants:schedule --once --timeout 1")
+    bounded(app.command("tenants:schedule --once --timeout 1"))
         .await
         .assert_successful()
         .assert_error_output_contains("The scheduler of tenant `acme` ran too long and was stopped.");
@@ -772,7 +779,7 @@ async fn a_suspended_tenant_without_a_host_is_migrated_too(app: Application) {
         .unwrap();
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
 
-    app.command("tenants:migrate")
+    bounded(app.command("tenants:migrate"))
         .await
         .assert_successful()
         .assert_error_output_contains("Tenant `gone` migrated.")
@@ -794,7 +801,7 @@ async fn a_tenant_still_being_made_is_left_to_its_making(app: Application) {
         .await
         .unwrap();
 
-    app.command("tenants:migrate")
+    bounded(app.command("tenants:migrate"))
         .await
         .assert_successful()
         .assert_error_output_missing("half");
@@ -809,15 +816,14 @@ async fn the_look_at_every_tenant_takes_a_few_at_a_time(app: Application) {
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
     let initech = TestTenant::at("initech", "initech.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     for tenant in [&acme, &globex, &initech] {
         dispatch(tenant, "unmarked", 0).await;
         wait_for_request(tenant).await;
         set_request(tenant, None).await;
     }
 
-    app.command("tenants:work")
-        .sends_signal(Signal::Terminate)
+    bounded(app.command("tenants:work").sends_signal(Signal::Terminate))
         .await
         .assert_exit_code(130);
 
@@ -833,7 +839,7 @@ async fn the_look_at_every_tenant_takes_a_few_at_a_time(app: Application) {
 async fn jobs_queued_by_migrations_on_any_queue_are_noted(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     run(&acme.tenant, async {
         WriteNote { body: "mail".into() }.dispatch().on_queue("mail").await
     })
@@ -843,9 +849,9 @@ async fn jobs_queued_by_migrations_on_any_queue_are_noted(app: Application) {
     wait_for_request(&acme).await;
     set_request(&acme, None).await;
 
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     assert!(requested_at(&acme).await.is_some(), "the job on `mail` is noted");
-    app.command("tenants:work --stop-when-empty --recheck 0 --queue mail")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0 --queue mail"))
         .await
         .assert_successful();
 
@@ -858,7 +864,7 @@ async fn jobs_queued_by_migrations_on_any_queue_are_noted(app: Application) {
 async fn a_later_job_keeps_the_earlier_request(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     let asked = Timestamp::now() - 1.minutes();
     set_request(&acme, Some(asked)).await;
     run(&acme.tenant, async {
@@ -868,7 +874,7 @@ async fn a_later_job_keeps_the_earlier_request(app: Application) {
     .unwrap()
     .unwrap();
 
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
 
     let kept = requested_at(&acme).await.expect("the request stays");
     assert!(kept <= Timestamp::now(), "{kept}");
@@ -881,7 +887,7 @@ async fn a_busy_tenant_makes_way_for_the_others(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     for _ in 0..20 {
         dispatch(&acme, "busy", 100).await;
     }
@@ -897,7 +903,7 @@ async fn a_busy_tenant_makes_way_for_the_others(app: Application) {
     dispatch(&globex, "waiting", 0).await;
     wait_for_request(&globex).await;
 
-    app.command("tenants:work --stop-when-empty --recheck 0 --processes 1 --max-time 1")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0 --processes 1 --max-time 1"))
         .await
         .assert_successful();
 
@@ -938,7 +944,7 @@ async fn new_jobs_do_not_cut_a_failing_workers_wait_short(app: Application) {
     let markers = Markers::take("failing-worker-with-traffic");
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "first", 0).await;
     wait_for_request(&acme).await;
     let tenant = acme.tenant.clone();
@@ -974,7 +980,7 @@ async fn a_worker_that_succeeds_starts_its_waits_over(app: Application) {
     let markers = Markers::take("recovers-once");
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "first", 0).await;
     wait_for_request(&acme).await;
     let check = async {
@@ -1011,7 +1017,7 @@ async fn a_failing_scheduler_waits_before_it_runs_again(app: Application) {
     let markers = Markers::take("failing-scheduler");
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     let into_next_minute = 63 - Timestamp::now().as_second().rem_euclid(60);
 
     let ended = ends_within(&app, "tenants:schedule", u64::try_from(into_next_minute).unwrap()).await;
@@ -1030,7 +1036,7 @@ async fn a_failing_scheduler_waits_before_it_runs_again(app: Application) {
 async fn a_scheduler_that_cannot_start_waits_before_it_is_tried_again(app: Application) {
     let central = Central::make(&app).await;
     let unhosted = TestTenant::at("unhosted", "unhosted.example.test", false).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     let into_next_minute = 63 - Timestamp::now().as_second().rem_euclid(60);
 
     let ended = ends_within(&app, "tenants:schedule", u64::try_from(into_next_minute).unwrap()).await;
@@ -1052,7 +1058,7 @@ async fn a_failing_worker_lets_tenants_work_stop_when_empty(app: Application) {
     // globex first, so the look at every tenant comes to acme after its worker failed.
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
     dispatch(&acme, "stuck", 0).await;
     wait_for_request(&acme).await;
 
@@ -1069,9 +1075,9 @@ async fn a_failing_worker_lets_tenants_work_stop_when_empty(app: Application) {
 async fn a_scheduler_without_a_timeout_runs_until_it_ends(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
-    app.command("tenants:migrate").await.assert_successful();
+    bounded(app.command("tenants:migrate")).await.assert_successful();
 
-    app.command("tenants:schedule --once --timeout 0")
+    bounded(app.command("tenants:schedule --once --timeout 0"))
         .await
         .assert_successful()
         .assert_error_output_missing("ran too long");
@@ -1085,11 +1091,11 @@ async fn a_scheduler_without_a_timeout_runs_until_it_ends(app: Application) {
 async fn no_wait_after_a_failure_is_refused(app: Application) {
     let central = Central::make(&app).await;
 
-    app.command("tenants:work --backoff 0 --stop-when-empty")
+    bounded(app.command("tenants:work --backoff 0 --stop-when-empty"))
         .await
         .assert_exit_code(2)
         .assert_error_output_contains("--backoff needs at least 1 second");
-    app.command("tenants:schedule --backoff 0 --once")
+    bounded(app.command("tenants:schedule --backoff 0 --once"))
         .await
         .assert_exit_code(2)
         .assert_error_output_contains("--backoff needs at least 1 second");

@@ -8,7 +8,7 @@ use laravel::testing::prelude::*;
 
 use laravel_rust_tenants::{NewTenant, Tenant, TenantDomain, TenantStatus, run};
 
-use crate::common::{self, Markers, PROVISIONER_PASSWORD};
+use crate::common::{self, Markers, PROVISIONER_PASSWORD, bounded};
 use crate::processes::{Central, WriteNote};
 
 /// What the application sets up in a new tenant's process: notes who it ran as, for whom, and what it could see.
@@ -283,13 +283,13 @@ async fn a_new_tenant_gets_a_database_and_role_of_its_own_migrated_and_set_up(ap
 async fn a_job_queued_while_a_tenant_is_made_runs_without_waiting_for_the_look_at_every_tenant(app: Application) {
     let provisioning = Provisioning::make(&app).await;
 
-    app.command("tenants:create acme --name Acme --admin mail@example.test")
+    bounded(app.command("tenants:create acme --name Acme --admin mail@example.test"))
         .await
         .assert_successful();
 
     let acme = tenant("acme").await;
     assert!(acme.work_requested_at.is_some(), "the job of the setup is noted");
-    app.command("tenants:work --stop-when-empty --recheck 0")
+    bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
         .assert_successful();
     let sent = run(&acme, async {
@@ -335,15 +335,15 @@ async fn a_tenants_role_opens_its_own_database_and_no_other(app: Application) {
 async fn a_slug_that_cannot_be_taken_makes_nothing(app: Application) {
     let provisioning = Provisioning::make(&app).await;
 
-    app.command("tenants:create www --name Www")
+    bounded(app.command("tenants:create www --name Www"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("reserved");
-    app.command("tenants:create Acme_GmbH --name Acme")
+    bounded(app.command("tenants:create Acme_GmbH --name Acme"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("a to z");
-    app.command("tenants:create acme --name \" \"")
+    bounded(app.command("tenants:create acme --name \" \""))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("needs a name");
@@ -355,9 +355,11 @@ async fn a_slug_that_cannot_be_taken_makes_nothing(app: Application) {
 #[laravel::test(app = common::with_provisioning)]
 async fn a_slug_that_is_taken_leaves_its_tenant_as_it_is(app: Application) {
     let provisioning = Provisioning::make(&app).await;
-    app.command("tenants:create acme --name Acme").await.assert_successful();
+    bounded(app.command("tenants:create acme --name Acme"))
+        .await
+        .assert_successful();
 
-    app.command("tenants:create acme --name Other")
+    bounded(app.command("tenants:create acme --name Other"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("exists already");
@@ -388,7 +390,7 @@ async fn two_tenants_with_one_slug_at_once_make_one(app: Application) {
 async fn a_tenant_whose_migrations_fail_leaves_nothing_behind(app: Application) {
     let provisioning = Provisioning::make(&app).await;
 
-    app.command("tenants:create acme --name Acme")
+    bounded(app.command("tenants:create acme --name Acme"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("its migrations failed");
@@ -401,7 +403,7 @@ async fn a_tenant_whose_migrations_fail_leaves_nothing_behind(app: Application) 
 async fn a_tenant_whose_setup_fails_leaves_nothing_behind(app: Application) {
     let provisioning = Provisioning::make(&app).await;
 
-    app.command("tenants:create acme --name Acme --admin fail@example.test")
+    bounded(app.command("tenants:create acme --name Acme --admin fail@example.test"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("the setup command `tenant:setup` failed");
@@ -416,7 +418,7 @@ async fn a_database_of_the_name_that_exists_already_is_left_as_it_is(app: Applic
     let name = provisioning.name("acme");
     common::sql(&common::server("postgres"), format!("CREATE DATABASE {name}")).await;
 
-    app.command("tenants:create acme --name Acme")
+    bounded(app.command("tenants:create acme --name Acme"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("its database couldn't be made");
@@ -432,7 +434,7 @@ async fn a_role_of_the_name_that_exists_already_is_left_as_it_is(app: Applicatio
     let name = provisioning.name("acme");
     common::sql(&common::server("postgres"), format!("CREATE ROLE {name}")).await;
 
-    app.command("tenants:create acme --name Acme")
+    bounded(app.command("tenants:create acme --name Acme"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("its role couldn't be made")
@@ -460,7 +462,7 @@ async fn a_first_administrator_needs_a_setup_command(app: Application) {
 async fn without_the_provisioning_connection_nothing_is_made(app: Application) {
     let provisioning = Provisioning::make(&app).await;
 
-    app.command("tenants:create acme --name Acme")
+    bounded(app.command("tenants:create acme --name Acme"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("needs `TENANCY_PROVISION_DATABASE_URL`");
@@ -473,7 +475,7 @@ async fn without_the_provisioning_connection_nothing_is_made(app: Application) {
 async fn a_provisioning_connection_to_another_server_makes_nothing(app: Application) {
     let provisioning = Provisioning::make(&app).await;
 
-    app.command("tenants:create acme --name Acme")
+    bounded(app.command("tenants:create acme --name Acme"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("the central connection's server");
@@ -616,19 +618,19 @@ async fn a_tenants_process_never_sees_the_provisioning_connection(_app: Applicat
 async fn a_tenant_is_suspended_listed_and_activated_again(app: Application) {
     let acme = crate::common::TestTenant::at("acme", "acme.example.test", true).await;
 
-    app.command("tenants:suspend acme")
+    bounded(app.command("tenants:suspend acme"))
         .await
         .assert_successful()
         .assert_error_output_contains("Tenant `acme` is suspended.");
     let suspended = tenant("acme").await.status;
-    app.command("tenants:list")
+    bounded(app.command("tenants:list"))
         .await
         .assert_successful()
         .assert_output_contains("acme.example.test")
         .assert_output_contains("suspended");
-    app.command("tenants:activate acme").await.assert_successful();
+    bounded(app.command("tenants:activate acme")).await.assert_successful();
     let active = tenant("acme").await.status;
-    app.command("tenants:suspend nobody")
+    bounded(app.command("tenants:suspend nobody"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("`nobody`");
@@ -645,8 +647,10 @@ async fn a_tenant_still_being_made_is_neither_suspended_nor_activated(app: Appli
         .await
         .unwrap();
 
-    app.command("tenants:activate acme").await.assert_exit_code(1);
-    app.command("tenants:list").await.assert_output_contains("provisioning");
+    bounded(app.command("tenants:activate acme")).await.assert_exit_code(1);
+    bounded(app.command("tenants:list"))
+        .await
+        .assert_output_contains("provisioning");
 
     assert_eq!(tenant("acme").await.status, TenantStatus::Provisioning);
     acme.drop().await;
@@ -681,7 +685,7 @@ async fn a_database_open_to_every_role_is_refused_first(app: Application) {
     )
     .await;
 
-    app.command("tenants:create acme --name Acme")
+    bounded(app.command("tenants:create acme --name Acme"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains(&format!(
@@ -732,7 +736,7 @@ async fn a_caller_that_stops_waiting_doesnt_stop_the_making(app: Application) {
         waited += 1;
     }
     drop(creating);
-    let discard_meanwhile = app.command("tenants:discard acme").await;
+    let discard_meanwhile = bounded(app.command("tenants:discard acme")).await;
     let made = until(30, async || status("acme").await == Some(TenantStatus::Active)).await;
 
     assert!(started.exists(), "the setup started");
@@ -740,7 +744,7 @@ async fn a_caller_that_stops_waiting_doesnt_stop_the_making(app: Application) {
         .assert_exit_code(1)
         .assert_error_output_contains("is being made right now");
     assert!(made, "the making went on to the end");
-    app.command("tenants:discard acme")
+    bounded(app.command("tenants:discard acme"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("isn't half made: it is active");
@@ -773,7 +777,7 @@ async fn a_way_back_that_fails_keeps_the_row_until_it_is_discarded(app: Applicat
     assert_eq!(status("acme").await, Some(TenantStatus::Provisioning));
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
     holding.disconnect();
-    app.command("tenants:discard acme")
+    bounded(app.command("tenants:discard acme"))
         .await
         .assert_successful()
         .assert_error_output_contains("Tenant `acme` was discarded.");
@@ -798,7 +802,7 @@ async fn a_database_of_the_tenants_name_that_isnt_its_stays_when_it_is_discarded
         .await
         .unwrap();
 
-    app.command("tenants:discard acme").await.assert_successful();
+    bounded(app.command("tenants:discard acme")).await.assert_successful();
 
     assert_eq!(tenants().await, 0);
     assert_eq!(
@@ -817,11 +821,11 @@ async fn only_a_half_made_tenant_is_discarded(app: Application) {
         .await
         .unwrap();
 
-    app.command("tenants:discard acme")
+    bounded(app.command("tenants:discard acme"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("isn't half made");
-    app.command("tenants:discard nobody")
+    bounded(app.command("tenants:discard nobody"))
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("no tenant has the slug `nobody`");
@@ -876,7 +880,7 @@ async fn a_killed_run_leaves_a_half_made_tenant_to_discard(app: Application) {
         .unwrap_err()
         .to_string();
     assert!(again.contains("`tenants:discard acme` removes it"), "{again}");
-    app.command("tenants:discard acme").await.assert_successful();
+    bounded(app.command("tenants:discard acme")).await.assert_successful();
     assert_nothing_made(&provisioning).await;
     laravel_rust_tenants::create(NewTenant::new("acme", "Acme"))
         .await

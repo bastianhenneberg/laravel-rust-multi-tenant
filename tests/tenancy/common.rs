@@ -9,6 +9,7 @@ use laravel::db::{self, AssertSqlSafe, Connection};
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::create;
 use laravel::testing::prelude::*;
+use laravel::testing::{TestCommand, TestCommandResult};
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
@@ -63,6 +64,15 @@ pub fn behind_web_server() -> Application {
         })
         .refresh_database()
         .create()
+}
+
+/// Runs `command`, and fails the test once it hasn't ended in two minutes. A tenant's worker started again and again
+/// never lets `--stop-when-empty` end, and the suite would hang instead of failing.
+pub async fn bounded(command: TestCommand) -> TestCommandResult {
+    laravel::task::select! {
+        result = command.into_future() => result,
+        () = laravel::task::sleep(std::time::Duration::from_secs(120)) => panic!("the command hadn't ended after two minutes"),
+    }
 }
 
 /// The application whose `tls-ask` answers one question a second.
