@@ -34,6 +34,26 @@ impl WriteNote {
     }
 }
 
+/// Notes the names a mail of the tenant's process would carry: the application's, the sender's, and the cache prefix
+/// its requests share.
+#[derive(Queueable)]
+pub struct NoteNames;
+
+#[job]
+impl NoteNames {
+    async fn handle(self) -> laravel::Result<()> {
+        let config = laravel::config();
+        let body = format!(
+            "mail as {} from {} cached under {}",
+            config.app.name,
+            config.mail.from.name().unwrap_or_default(),
+            config.cache.prefix
+        );
+        db::query!("INSERT INTO notes (body) VALUES ({body})").insert().await?;
+        Ok(())
+    }
+}
+
 /// Takes a while, and notes its process and when it ran, in milliseconds.
 #[derive(Queueable)]
 pub struct SlowNote {
@@ -229,6 +249,32 @@ async fn a_job_queued_as_a_tenant_runs_in_the_tenants_process(app: Application) 
     assert_eq!(requested_at(&acme).await, None);
     acme.drop().await;
     globex.drop().await;
+    central.drop().await;
+}
+
+#[laravel::test(app = common::with_processes)]
+async fn a_tenants_job_sends_mail_under_the_tenants_name(app: Application) {
+    let central = Central::make(&app).await;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    bounded(app.command("tenants:migrate")).await.assert_successful();
+
+    run(&acme.tenant, async { NoteNames.dispatch().await })
+        .await
+        .unwrap()
+        .unwrap();
+    bounded(app.command("tenants:work --stop-when-empty"))
+        .await
+        .assert_successful();
+
+    let central_prefix = &laravel::config().cache.prefix;
+    assert_eq!(
+        notes(&acme).await,
+        [
+            "mail as Tenant acme from Tenant acme cached under ".to_owned() + central_prefix,
+            "note of acme".to_owned()
+        ]
+    );
+    acme.drop().await;
     central.drop().await;
 }
 

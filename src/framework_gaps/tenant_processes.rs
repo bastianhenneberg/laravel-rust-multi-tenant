@@ -2,9 +2,10 @@
 //! tenant's queued jobs, scheduled tasks and migrations run in processes of their own.
 //!
 //! Such a process is the application itself, started with the tenant's database as `DATABASE_URL`, its host in
-//! `APP_URL` and its id in `TENANCY_TENANT`. Inside, nothing needs to know about tenants: jobs, the scheduler and the
-//! migrations use the default connection, and links point to the tenant's host. At start, the process checks that it
-//! really runs as the tenant's role on the tenant's database, and refuses to start otherwise.
+//! `APP_URL`, its name in `APP_NAME` and its id in `TENANCY_TENANT`. Inside, nothing needs to know about tenants:
+//! jobs, the scheduler and the migrations use the default connection, and links point to the tenant's host. At start,
+//! the process checks that it really runs as the tenant's role on the tenant's database, and refuses to start
+//! otherwise.
 //!
 //! No process waits per tenant. `tenants:work` reads one column of the central database, `work_requested_at`, which
 //! queueing a job in a tenant's scope sets, and starts `queue:work --stop-when-empty` for the tenants it names. After
@@ -54,8 +55,8 @@ pub(crate) struct TenantProcess {
     /// Its subdomain label.
     #[env("TENANCY_TENANT_SLUG")]
     slug: Option<String>,
-    /// Its name.
-    #[env("TENANCY_TENANT_NAME")]
+    /// Its name, which is the application's name in the tenant's process.
+    #[env("APP_NAME")]
     name: Option<String>,
     /// The database the default connection has to reach.
     #[env("TENANCY_TENANT_DATABASE")]
@@ -673,12 +674,28 @@ pub(crate) fn tenant_process(
         .env("APP_URL", app_url.as_str().trim_end_matches('/'))
         .env("TENANCY_TENANT", tenant.id.to_string())
         .env("TENANCY_TENANT_SLUG", &tenant.slug)
-        .env("TENANCY_TENANT_NAME", &tenant.name)
+        .envs(tenant_names(&tenant.name, &config))
         .env("TENANCY_TENANT_DATABASE", &tenant.database)
         .env("TENANCY_TENANT_ROLE", &tenant.db_username)
         .on_output(move |output: &Output| {
             let _ = write!(std::io::stderr(), "{label}{}", output.text());
         }))
+}
+
+/// The tenant's `name` as the application's, so its mails and pages carry it: `APP_NAME`, and the sender's name too
+/// when it is the application's. What the framework would otherwise take from `APP_NAME` stays the central process's:
+/// the cache's prefix, which the tenant's requests share with its jobs, and the session's cookie.
+fn tenant_names(name: &str, config: &laravel::config::Config) -> [(&'static str, String); 4] {
+    let sender = match config.mail.from.name() {
+        Some(name) if name != config.app.name => name.to_owned(),
+        _ => name.to_owned(),
+    };
+    [
+        ("APP_NAME", name.to_owned()),
+        ("MAIL_FROM_NAME", sender),
+        ("CACHE_PREFIX", config.cache.prefix.clone()),
+        ("SESSION_COOKIE", config.session.cookie.clone()),
+    ]
 }
 
 /// The first wait after a tenant's process failed, in seconds, unless `--backoff` says otherwise.
@@ -898,6 +915,48 @@ impl Children {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn names_in(variables: &[(&str, &str)]) -> [(&'static str, String); 4] {
+        let config = laravel::config::Config::from_env(&laravel::config::Env::from_iter(variables.iter().copied()));
+        tenant_names("Acme GmbH", &config)
+    }
+
+    #[test]
+    fn a_tenants_process_carries_the_tenants_name_and_keeps_the_central_cache_prefix_and_cookie() {
+        let named = names_in(&[("APP_NAME", "Operator")]);
+
+        assert_eq!(
+            named,
+            [
+                ("APP_NAME", "Acme GmbH"),
+                ("MAIL_FROM_NAME", "Acme GmbH"),
+                ("CACHE_PREFIX", "operator_cache_"),
+                ("SESSION_COOKIE", "operator_session"),
+            ]
+            .map(|(variable, value)| (variable, value.to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_sender_the_operator_named_stays() {
+        let named = names_in(&[
+            ("APP_NAME", "Operator"),
+            ("MAIL_FROM_NAME", "Operator Support"),
+            ("CACHE_PREFIX", "shared:"),
+            ("SESSION_COOKIE", "operator"),
+        ]);
+
+        assert_eq!(
+            named,
+            [
+                ("APP_NAME", "Acme GmbH"),
+                ("MAIL_FROM_NAME", "Operator Support"),
+                ("CACHE_PREFIX", "shared:"),
+                ("SESSION_COOKIE", "operator"),
+            ]
+            .map(|(variable, value)| (variable, value.to_owned()))
+        );
+    }
 
     #[test]
     fn the_tenants_start_spread_over_the_first_fifty_seconds_of_a_minute() {

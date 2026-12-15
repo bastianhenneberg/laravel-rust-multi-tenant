@@ -244,7 +244,7 @@ Was der ganzen Installation gehört statt einem Mandanten, etwa ein Schalter des
 
 ## Jobs, Planer und Migrationen
 
-Die Jobs, geplanten Aufgaben und Migrationen eines Mandanten laufen in einem eigenen Prozess: der Anwendung, neu gestartet mit der Datenbank des Mandanten als `DATABASE_URL`, seinem primären Host in `APP_URL` und seiner ID in `TENANCY_TENANT`. Darin ist die Standardverbindung die des Mandanten, Links zeigen auf seinen Host, und `current()` nennt ihn. Drei Befehle starten diese Prozesse; die ersten beiden laufen als Dienste neben `queue:work` und `schedule:work` der Anwendung, die weiter die zentrale Arbeit tun:
+Die Jobs, geplanten Aufgaben und Migrationen eines Mandanten laufen in einem eigenen Prozess: der Anwendung, neu gestartet mit der Datenbank des Mandanten als `DATABASE_URL`, seinem primären Host in `APP_URL`, seinem Namen in `APP_NAME` und seiner ID in `TENANCY_TENANT`. Darin ist die Standardverbindung die des Mandanten, Links zeigen auf seinen Host, `current()` nennt ihn, und Mails tragen seinen Namen: `app_name` in einer View, und auch der Name des Absenders, außer `MAIL_FROM_NAME` nennt einen anderen als den der Anwendung. Präfix des Caches und Cookie der Sitzung bleiben die der Anwendung, ein Job sieht also, was die Anfragen des Mandanten zwischengespeichert haben. Eine Mail, die in einer Anfrage an den Host eines Mandanten sofort gesendet statt eingereiht wird, trägt weiter `APP_NAME`: Das Framework liest den Namen einmal je Prozess; die Mails an Besucher eines Mandanten also einreihen. Drei Befehle starten diese Prozesse; die ersten beiden laufen als Dienste neben `queue:work` und `schedule:work` der Anwendung, die weiter die zentrale Arbeit tun:
 
 | Befehl | Tut |
 | --- | --- |
@@ -271,6 +271,7 @@ Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Pak
 | Jobs laufen mit Verbindung und Host ihres Mandanten | `tenants:work` startet einen Worker je Mandant |
 | Geplante Aufgaben einmal je Mandant | `tenants:schedule` startet den Planer je Mandant |
 | Die URL-Basis außerhalb einer Anfrage | der Prozess eines Mandanten läuft mit seinem Host in `APP_URL` |
+| Der Name der Anwendung je Bereich | der Prozess eines Mandanten läuft mit seinem Namen in `APP_NAME`; eine sofort gesendete Mail in einer Anfrage eines Mandanten trägt den der Anwendung |
 | Migrationen für eine Verbindung | im Prozess eines Mandanten fehlen die zentralen Tabellen |
 | Ein frischer Kontext für Arbeit in einer anderen Datenbank | `run` baut ihn über das Kern-Crate des Frameworks, das das Crate `laravel` nicht exportiert |
 

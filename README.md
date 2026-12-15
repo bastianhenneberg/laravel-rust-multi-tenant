@@ -244,7 +244,7 @@ What belongs to the whole installation rather than to one tenant, such as a swit
 
 ## Jobs, the scheduler and migrations
 
-A tenant's queued jobs, scheduled tasks and migrations run in a process of their own: the application, started again with the tenant's database as `DATABASE_URL`, its primary host in `APP_URL` and its id in `TENANCY_TENANT`. Inside, the default connection is the tenant's, links point to its host, and `current()` names it. Three commands start these processes; run the first two as services next to the application's own `queue:work` and `schedule:work`, which keep doing the central work:
+A tenant's queued jobs, scheduled tasks and migrations run in a process of their own: the application, started again with the tenant's database as `DATABASE_URL`, its primary host in `APP_URL`, its name in `APP_NAME` and its id in `TENANCY_TENANT`. Inside, the default connection is the tenant's, links point to its host, `current()` names it, and mails carry its name: `app_name` in a view, and the sender's name too, unless `MAIL_FROM_NAME` names one other than the application. The cache's prefix and the session's cookie stay the application's, so a job sees what the tenant's requests cached. A mail sent at once in a request to a tenant's host, rather than queued, still carries `APP_NAME`: the framework reads the name once per process, so queue the mails a tenant's visitors get. Three commands start these processes; run the first two as services next to the application's own `queue:work` and `schedule:work`, which keep doing the central work:
 
 | Command | Does |
 | --- | --- |
@@ -271,6 +271,7 @@ Some of what tenants need, Laravel for Rust 0.3 doesn't offer yet. The package s
 | Jobs run with their tenant's connection and host | `tenants:work` starts a worker per tenant |
 | Scheduled tasks once per tenant | `tenants:schedule` starts the scheduler per tenant |
 | The URL root outside a request | a tenant's process runs with its host in `APP_URL` |
+| The application's name per scope | a tenant's process runs with its name in `APP_NAME`; a mail sent at once in a tenant's request carries the application's |
 | Migrations for one connection | the central tables are left out in a tenant's process |
 | A fresh context for work in another database | `run` makes one through the framework's core crate, which the `laravel` crate doesn't export |
 

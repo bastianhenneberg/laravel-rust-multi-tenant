@@ -273,8 +273,16 @@ fn process_database() -> String {
 /// The application in a tenant's process: the environment that `tenants:work` gave it wins over the tests' own.
 pub fn tenant_process() -> Application {
     let mut builder = processes(TenancyServiceProvider::new).with_env("QUEUE_CONNECTION", "database");
-    if let Ok(app_url) = std::env::var("APP_URL") {
-        builder = builder.with_env("APP_URL", app_url);
+    for name in [
+        "APP_URL",
+        "APP_NAME",
+        "MAIL_FROM_NAME",
+        "CACHE_PREFIX",
+        "SESSION_COOKIE",
+    ] {
+        if let Ok(value) = std::env::var(name) {
+            builder = builder.with_env(name, value);
+        }
     }
     builder.create()
 }
