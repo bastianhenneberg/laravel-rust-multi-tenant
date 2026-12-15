@@ -4,11 +4,11 @@ import { useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { type PageProps } from '@/wayfinder/pages';
 
-import { moment, PageHeader, StatusBadge } from '../../../vendor/tenants/frame';
-import { type MessageKey, useTranslation } from '../../../vendor/tenants/i18n';
-import { useDataTable } from '../../../vendor/tenants/ui';
+import { moment, PageHeader, StatusBadge } from '../../../vendor/multi-tenant/frame';
+import { type MessageKey, useTranslation } from '../../../vendor/multi-tenant/i18n';
+import { useDataTable } from '../../../vendor/multi-tenant/ui';
 
-export default function Index({ tenants, pages, query, statuses, create }: PageProps<'vendor/tenants/Index'>) {
+export default function Index({ tenants, pages, query, statuses, create }: PageProps<'vendor/multi-tenant/Index'>) {
     const { t, locale } = useTranslation();
     const { url } = usePage();
     const DataTable = useDataTable();

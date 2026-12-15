@@ -16,12 +16,12 @@ import {
     moment,
     PageHeader,
     StatusBadge,
-} from '../../../vendor/tenants/frame';
-import { useTranslation } from '../../../vendor/tenants/i18n';
+} from '../../../vendor/multi-tenant/frame';
+import { useTranslation } from '../../../vendor/multi-tenant/i18n';
 
 type Asked = { kind: 'suspend' } | { kind: 'delete' } | { kind: 'remove'; domain: TenantDomainShown; href: string };
 
-export default function Show({ shown, urls, domain_links, index }: PageProps<'vendor/tenants/Show'>) {
+export default function Show({ shown, urls, domain_links, index }: PageProps<'vendor/multi-tenant/Show'>) {
     const { t, text } = useTranslation();
     const { url } = usePage();
     const { tenant } = shown;

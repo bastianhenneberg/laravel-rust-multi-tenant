@@ -13,7 +13,7 @@ use laravel::testing::{TestCommand, TestCommandResult};
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
-use laravel_rust_tenants::{DomainKind, TenancyServiceProvider, Tenant, TenantDomain, TenantStatus};
+use laravel_rust_multi_tenant::{DomainKind, TenancyServiceProvider, Tenant, TenantDomain, TenantStatus};
 
 laravel::db::migrations!(fn migrations = "tests/migrations");
 
@@ -286,7 +286,7 @@ pub fn reported(text: &str) -> usize {
 
 /// What a tenant's scheduled task does: notes who it ran as, and queues a job.
 async fn note_the_minute() -> laravel::Result<()> {
-    let slug = laravel_rust_tenants::current().map_or_default(|tenant| tenant.slug);
+    let slug = laravel_rust_multi_tenant::current().map_or_default(|tenant| tenant.slug);
     let body = format!("scheduled for {slug}");
     db::query!("INSERT INTO notes (body) VALUES ({body})").insert().await?;
     crate::processes::WriteNote {
@@ -299,7 +299,7 @@ async fn note_the_minute() -> laravel::Result<()> {
 
 /// Who the request runs as, and the note in the database it reads.
 async fn whoami() -> laravel::Result<Json<Value>> {
-    let Some(tenant) = laravel_rust_tenants::current() else {
+    let Some(tenant) = laravel_rust_multi_tenant::current() else {
         return Ok(Json(json!({ "tenant": null })));
     };
     let note = db::query!("SELECT body FROM notes").scalar::<String>().await?;
@@ -363,7 +363,7 @@ impl TestTenant {
     }
 
     pub async fn drop(self) {
-        laravel_rust_tenants::forget(self.tenant.id);
+        laravel_rust_multi_tenant::forget(self.tenant.id);
         let admin = server("postgres");
         sql(&admin, format!("DROP DATABASE {} WITH (FORCE)", self.database)).await;
         sql(&admin, format!("DROP ROLE {}", self.database)).await;

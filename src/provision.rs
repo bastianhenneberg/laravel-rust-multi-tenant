@@ -324,7 +324,7 @@ pub async fn discard(slug: &str) -> laravel::Result<()> {
 /// it ends with the transaction, or with the connection when its process is killed. `None` while another holds it.
 pub(crate) async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Lock>> {
     let mut transaction = db::connection(&settings.central)?.begin().await?;
-    let key = literal(&format!("laravel-rust-tenants {name}"));
+    let key = literal(&format!("laravel-rust-multi-tenant {name}"));
     let locked = transaction
         .query(AssertSqlSafe(format!(
             "SELECT pg_try_advisory_xact_lock(hashtextextended({key}, 0))"

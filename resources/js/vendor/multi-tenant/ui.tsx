@@ -49,7 +49,7 @@ export function useDataTable(): TenantsDataTable {
     const table = useContext(DataTable);
 
     if (!table) {
-        throw new Error('laravel-rust-tenants: render its pages inside <TenantsUi DataTable={…}>.');
+        throw new Error('laravel-rust-multi-tenant: render its pages inside <TenantsUi DataTable={…}>.');
     }
 
     return table;

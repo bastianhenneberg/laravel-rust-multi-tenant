@@ -5,7 +5,7 @@ use laravel::db;
 use laravel::event;
 use laravel::testing::prelude::*;
 
-use laravel_rust_tenants::{DomainKind, DomainLapsed, TenantDomain, TenantStatus, Verification};
+use laravel_rust_multi_tenant::{DomainKind, DomainLapsed, TenantDomain, TenantStatus, Verification};
 
 use crate::common::{self, tenant_row};
 use crate::dns::dns;

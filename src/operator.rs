@@ -10,7 +10,7 @@ use crate::{Tenant, current};
 /// change.
 ///
 /// ```ignore
-/// use laravel_rust_tenants::{TenantChange, TenantOperator};
+/// use laravel_rust_multi_tenant::{TenantChange, TenantOperator};
 ///
 /// impl TenantOperator for User {
 ///     async fn may_operate_tenants(&self) -> laravel::Result<bool> {

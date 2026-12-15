@@ -4,14 +4,16 @@
 use laravel::process::Process;
 use laravel::testing::prelude::*;
 
-use laravel_rust_tenants::{NewTenant, Tenant, TenantDomain, TenantStatus};
+use laravel_rust_multi_tenant::{NewTenant, Tenant, TenantDomain, TenantStatus};
 
 use crate::common::{self, Markers, bounded};
 use crate::provision::{Provisioning, opens, tenant};
 
 /// Makes an active tenant `slug`, then suspends it.
 async fn suspended(app: &Application, slug: &str) {
-    laravel_rust_tenants::create(NewTenant::new(slug, slug)).await.unwrap();
+    laravel_rust_multi_tenant::create(NewTenant::new(slug, slug))
+        .await
+        .unwrap();
     app.command(&format!("tenants:suspend {slug}"))
         .await
         .assert_successful();
@@ -41,7 +43,7 @@ async fn a_suspended_tenant_is_dumped_then_dropped_with_its_role_and_rows(app: A
     let provisioning = Provisioning::make(&app).await;
     suspended(&app, "gone").await;
     let gone = tenant("gone").await;
-    laravel_rust_tenants::run(&gone, async {
+    laravel_rust_multi_tenant::run(&gone, async {
         laravel::db::query!("CREATE TABLE kept (note text); INSERT INTO kept VALUES ('in the dump')")
             .unprepared()
             .await
@@ -75,18 +77,18 @@ async fn a_suspended_tenant_is_dumped_then_dropped_with_its_role_and_rows(app: A
 #[laravel::test(app = common::with_deleting)]
 async fn an_active_tenant_or_a_wrong_confirmation_deletes_nothing(app: Application) {
     let provisioning = Provisioning::make(&app).await;
-    laravel_rust_tenants::create(NewTenant::new("kept", "Kept"))
+    laravel_rust_multi_tenant::create(NewTenant::new("kept", "Kept"))
         .await
         .unwrap();
 
-    let active = laravel_rust_tenants::delete("kept", "kept").await;
+    let active = laravel_rust_multi_tenant::delete("kept", "kept").await;
     app.command("tenants:suspend kept").await.assert_successful();
-    let misnamed = laravel_rust_tenants::delete("kept", "Kept").await;
+    let misnamed = laravel_rust_multi_tenant::delete("kept", "Kept").await;
     let console = app
         .command("tenants:delete kept")
         .expects_question("Type `kept` to delete the tenant and its database", "")
         .await;
-    let unknown = laravel_rust_tenants::delete("nobody", "nobody").await;
+    let unknown = laravel_rust_multi_tenant::delete("nobody", "nobody").await;
 
     assert_eq!(active.unwrap_err().status(), 422);
     assert_eq!(misnamed.unwrap_err().status(), 422);
@@ -113,7 +115,7 @@ async fn a_tenant_whose_dump_fails_is_suspended_again_with_why_and_nothing_dropp
     )
     .await;
 
-    let refused = laravel_rust_tenants::delete("undumped", "undumped").await;
+    let refused = laravel_rust_multi_tenant::delete("undumped", "undumped").await;
 
     assert_eq!(refused.unwrap_err().status(), 500);
     let undumped = tenant("undumped").await;
@@ -136,7 +138,9 @@ async fn a_queued_delete_answers_404_at_once_and_is_done_by_the_central_worker(a
         .await
         .assert_status(503);
 
-    laravel_rust_tenants::delete_queued(&queued, "queued").await.unwrap();
+    laravel_rust_multi_tenant::delete_queued(&queued, "queued")
+        .await
+        .unwrap();
 
     assert_eq!(tenant("queued").await.status, TenantStatus::Deleting);
     app.get("/api/whoami")
@@ -157,7 +161,7 @@ async fn a_queued_delete_of_a_tenant_no_longer_being_deleted_drops_nothing(app: 
     let provisioning = Provisioning::make(&app).await;
     suspended(&app, "back").await;
     let back = tenant("back").await;
-    laravel_rust_tenants::delete_queued(&back, "back").await.unwrap();
+    laravel_rust_multi_tenant::delete_queued(&back, "back").await.unwrap();
     // Made active again behind the console's back, before the worker comes to the job.
     let id = back.id;
     laravel::db::query!("UPDATE tenants SET status = 'active' WHERE id = {id}")
@@ -191,7 +195,7 @@ async fn deleting_again_after_its_role_stayed_goes_on_without_a_second_dump(app:
     let grant = format!("CONNECT ON DATABASE {central}");
     common::sql(&admin, format!("GRANT {grant} TO {}", half.db_username)).await;
 
-    let first = laravel_rust_tenants::delete("half", "half").await;
+    let first = laravel_rust_multi_tenant::delete("half", "half").await;
 
     let failure = first.unwrap_err().to_string();
     assert!(failure.contains("its role couldn't be dropped"), "{failure}");
@@ -200,7 +204,7 @@ async fn deleting_again_after_its_role_stayed_goes_on_without_a_second_dump(app:
     assert_eq!(dumps_of("half").len(), 1);
 
     common::sql(&admin, format!("REVOKE {grant} FROM {}", half.db_username)).await;
-    laravel_rust_tenants::delete("half", "half").await.unwrap();
+    laravel_rust_multi_tenant::delete("half", "half").await.unwrap();
 
     assert_eq!(Tenant::query().count().await.unwrap(), 0);
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
@@ -220,7 +224,7 @@ async fn deleted_by_a_holder(app: Application) {
     };
     let provisioning = Provisioning::make(&app).await;
     suspended(&app, "leak").await;
-    let deleted = laravel_rust_tenants::delete("leak", "leak").await;
+    let deleted = laravel_rust_multi_tenant::delete("leak", "leak").await;
     std::fs::write(format!("{marker}.deleted"), format!("{deleted:?}")).unwrap();
     provisioning.drop().await;
 }

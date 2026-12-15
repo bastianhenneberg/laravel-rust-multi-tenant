@@ -8,7 +8,7 @@ root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 workflow="$root/.github/workflows/ci.yml"
 sha=$(sed -n 's/.*EmbarkStudios\/cargo-deny-action@\([0-9a-f]\{40\}\).*/\1/p' "$workflow")
 rust=$(sed -n "/cargo-deny-action@/,/^ *- /s/^ *rust-version: *'\{0,1\}\([0-9.]*\)'\{0,1\}$/\1/p" "$workflow")
-image="laravel-rust-tenants-deny:$sha"
+image="laravel-rust-multi-tenant-deny:$sha"
 context=$(mktemp -d)
 trap 'rm -rf "$context"' EXIT
 

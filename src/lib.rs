@@ -7,7 +7,7 @@
 //! the session, the cache and the queue go to its database, without a `tenant_id` column anywhere.
 //!
 //! ```ignore
-//! use laravel_rust_tenants::TenancyServiceProvider;
+//! use laravel_rust_multi_tenant::TenancyServiceProvider;
 //!
 //! Application::configure().with_providers(|providers| {
 //!     providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"]));
@@ -322,7 +322,7 @@ impl ServiceProvider for TenancyServiceProvider {
 ///
 /// ```ignore
 /// routing.web(|route| {
-///     route.prefix("/super-admin").group(laravel_rust_tenants::routes::<User>);
+///     route.prefix("/super-admin").group(laravel_rust_multi_tenant::routes::<User>);
 /// });
 /// ```
 pub fn routes<U: TenantOperator>(route: &mut Router) {

@@ -4,7 +4,7 @@ use laravel::db;
 use laravel::feature::{self, flag};
 use laravel::testing::prelude::*;
 
-use laravel_rust_tenants::{connection_name, current, run};
+use laravel_rust_multi_tenant::{connection_name, current, run};
 
 use crate::common::{self, TestTenant};
 

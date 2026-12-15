@@ -1,13 +1,13 @@
-# Laravel Rust Tenancy
+# Laravel Rust Multi-Tenant
 
 Mandanten für Anwendungen mit [Laravel for Rust](https://laravel.com/rust/docs): Jeder Mandant hat eine eigene PostgreSQL-Datenbank, und eine Anfrage läuft als der Mandant, dessen Host sie aufruft, unter einer Subdomain oder unter der eigenen Domain des Kunden.
 
-Dies ist ein Community-Paket. Es wird nicht von Laravel gebaut, gepflegt oder empfohlen. English: [README.md](https://github.com/bastianhenneberg/laravel-rust-tenants/blob/main/README.md).
+Dies ist ein Community-Paket. Es wird nicht von Laravel gebaut, gepflegt oder empfohlen. English: [README.md](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/README.md).
 
-**Unveröffentlicht.** Das Paket entsteht gerade; seine API ändert sich vor der ersten Veröffentlichung. Sicherheitslücken bitte vertraulich melden, wie in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-tenants/blob/main/SECURITY.md) beschrieben.
+**Unveröffentlicht.** Das Paket entsteht gerade; seine API ändert sich vor der ersten Veröffentlichung. Sicherheitslücken bitte vertraulich melden, wie in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/SECURITY.md) beschrieben.
 
 ```rust,ignore
-use laravel_rust_tenants::TenancyServiceProvider;
+use laravel_rust_multi_tenant::TenancyServiceProvider;
 
 providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"]));
 ```
@@ -27,7 +27,7 @@ providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"])
 ## 1. Installieren
 
 ```shell
-cargo add laravel-rust-tenants
+cargo add laravel-rust-multi-tenant
 ```
 
 ## 2. Provider registrieren
@@ -184,7 +184,7 @@ Die anderen Worker der Anwendung lassen diese Queue in Ruhe, und dieser bedient 
 Seiten und MCP-Werkzeuge, um die Mandanten zu betreuen: sie auflisten und finden, einen anlegen, sperren, aktivieren und löschen, eine Domain eines Kunden hinzufügen, belegen lassen, zur Hauptdomain machen oder entfernen, und einstellen, was die Anwendung der Konsole für einen Mandanten einstellen lässt. Jede Änderung wird der Anwendung gemeldet, etwa für ihr Änderungsprotokoll.
 
 ```rust,ignore
-use laravel_rust_tenants::{TenantAction, TenantChange, TenantOperator, TenantSetting};
+use laravel_rust_multi_tenant::{TenantAction, TenantChange, TenantOperator, TenantSetting};
 
 impl TenantOperator for User {
     async fn may_operate_tenants(&self) -> laravel::Result<bool> {
@@ -203,11 +203,11 @@ impl TenantOperator for User {
 }
 
 routing.web(|route| {
-    route.prefix("/super-admin").group(laravel_rust_tenants::routes::<User>);
+    route.prefix("/super-admin").group(laravel_rust_multi_tenant::routes::<User>);
 });
 ```
 
-`routes` hängt `/tenants` ein und darunter, was einen Mandanten ändert. Am Host eines Mandanten und im Prozess eines Mandanten antworten sie `404`, bevor irgendetwas anderes läuft, auch die Anmeldung; wem `may_operate_tenants` nein sagt, ebenfalls `404`, bevor seine Eingabe gelesen wird. Ein Client, der JSON verlangt, bekommt JSON. Mit dem Feature `ui` bekommt ein Browser die Seiten, gebaut aus den shadcn/ui-Komponenten der Anwendung, die `laravel tenants:ui` nach `resources/js` schreibt (`assert_ui_current` in einem Test der Anwendung hält sie aktuell), und nach jeder Änderung einen Toast in `flash.toast`, dessen Text ein Schlüssel des Wortlauts des Pakets ist, Deutsch und Englisch. Anlegen und Löschen laufen auf dem Worker aus 6.; die Seiten verfolgen ihn, bis er fertig ist, und zeigen den Grund, wenn er scheiterte.
+`routes` hängt `/tenants` ein und darunter, was einen Mandanten ändert. Am Host eines Mandanten und im Prozess eines Mandanten antworten sie `404`, bevor irgendetwas anderes läuft, auch die Anmeldung; wem `may_operate_tenants` nein sagt, ebenfalls `404`, bevor seine Eingabe gelesen wird. Ein Client, der JSON verlangt, bekommt JSON. Mit dem Feature `ui` bekommt ein Browser die Seiten, gebaut aus den shadcn/ui-Komponenten der Anwendung, die `laravel multi-tenant:ui` nach `resources/js` schreibt (`assert_ui_current` in einem Test der Anwendung hält sie aktuell), und nach jeder Änderung einen Toast in `flash.toast`, dessen Text ein Schlüssel des Wortlauts des Pakets ist, Deutsch und Englisch. Anlegen und Löschen laufen auf dem Worker aus 6.; die Seiten verfolgen ihn, bis er fertig ist, und zeigen den Grund, wenn er scheiterte.
 
 Mit dem Feature `mcp` übergibt `mcp::tools::<Holder>(area)` dieselben Aktionen als Werkzeuge an laravel-rust-mcp-access (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`, `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`), über dieselben Funktionen, für dieselben Menschen (`mcp::TenantHolder`): Jedes fragt `may_operate_tenants`, bevor es seine Argumente liest, und im Bereich eines Mandanten sind die Werkzeuge abgeschaltet.
 
@@ -218,7 +218,7 @@ Andere Pakete dieser Reihe lassen sich im laufenden Betrieb an- und ausschalten.
 ## Als Mandant ausführen
 
 ```rust,ignore
-use laravel_rust_tenants::{current, run};
+use laravel_rust_multi_tenant::{current, run};
 
 let users = run(&tenant, async { User::query().count().await }).await??;
 

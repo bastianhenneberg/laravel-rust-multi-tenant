@@ -471,7 +471,7 @@ struct Row {
 /// The tenants, newest first.
 #[cfg(feature = "ui")]
 #[derive(laravel_rust_wayfinder::Page)]
-#[page("vendor/tenants/Index")]
+#[page("vendor/multi-tenant/Index")]
 struct IndexPage {
     tenants: Vec<Row>,
     pages: Pages,
@@ -486,7 +486,7 @@ struct IndexPage {
 /// The form for a new tenant.
 #[cfg(feature = "ui")]
 #[derive(laravel_rust_wayfinder::Page)]
-#[page("vendor/tenants/Create")]
+#[page("vendor/multi-tenant/Create")]
 struct CreatePage {
     /// Where the form goes.
     store: String,
@@ -497,7 +497,7 @@ struct CreatePage {
 /// A tenant with its domains and settings.
 #[cfg(feature = "ui")]
 #[derive(laravel_rust_wayfinder::Page)]
-#[page("vendor/tenants/Show")]
+#[page("vendor/multi-tenant/Show")]
 struct ShowPage {
     shown: Shown,
     /// Where the tenant's page and its changes go.

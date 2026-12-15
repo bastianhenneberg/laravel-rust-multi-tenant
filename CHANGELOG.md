@@ -59,7 +59,7 @@ All notable changes to this crate are documented here. The format follows
   holding that URL makes itself not dumpable when it boots, so no process of the same user reads it from
   `/proc/<pid>/environ`; a program it starts doesn't get it: a tenant's process starts without it, `pg_dump` with only
   `PATH`, `HOME` and the language of the environment.
-- The console: `routes` (pages with the feature `ui` and `laravel tenants:ui`, JSON without it) and, with the feature
+- The console: `routes` (pages with the feature `ui` and `laravel multi-tenant:ui`, JSON without it) and, with the feature
   `mcp`, `mcp::tools` and `mcp::TenantHolder`, for whom `TenantOperator::may_operate_tenants` says yes, at the
   application's own hosts only. `is_central`, for what of the application belongs to the whole installation.
   `TenantOperator::noted` hears of every change (`TenantChange`, `TenantAction`);

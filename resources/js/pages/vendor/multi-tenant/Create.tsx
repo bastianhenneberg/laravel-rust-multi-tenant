@@ -6,10 +6,10 @@ import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input';
 import { type PageProps } from '@/wayfinder/pages';
 
-import { FormActions, FormSection, PageHeader } from '../../../vendor/tenants/frame';
-import { useTranslation } from '../../../vendor/tenants/i18n';
+import { FormActions, FormSection, PageHeader } from '../../../vendor/multi-tenant/frame';
+import { useTranslation } from '../../../vendor/multi-tenant/i18n';
 
-export default function Create({ store, index }: PageProps<'vendor/tenants/Create'>) {
+export default function Create({ store, index }: PageProps<'vendor/multi-tenant/Create'>) {
     const { t, text } = useTranslation();
     const { url } = usePage();
     const form = useForm({ slug: '', name: '', admin: '' });

@@ -23,7 +23,7 @@ use crate::{Tenant, TenantStatus};
 /// A holder of MCP tokens who may be someone the console asks: the application's user behind a token.
 ///
 /// ```ignore
-/// use laravel_rust_tenants::mcp::TenantHolder;
+/// use laravel_rust_multi_tenant::mcp::TenantHolder;
 ///
 /// impl TenantHolder for Actor {
 ///     type Operator = User;

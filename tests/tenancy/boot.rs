@@ -1,6 +1,6 @@
 //! What would let tenants share data keeps the application from starting.
 
-use laravel_rust_tenants::TenancyServiceProvider;
+use laravel_rust_multi_tenant::TenancyServiceProvider;
 
 use crate::common;
 

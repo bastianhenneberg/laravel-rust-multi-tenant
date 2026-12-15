@@ -2208,6 +2208,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-rust-multi-tenant"
+version = "0.1.0"
+dependencies = [
+ "hickory-resolver",
+ "laravel-rust",
+ "laravel-rust-api-tokens",
+ "laravel-rust-core",
+ "laravel-rust-mcp-access",
+ "laravel-rust-support",
+ "laravel-rust-wayfinder",
+ "postgres-protocol",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ts-rs",
+ "url",
+]
+
+[[package]]
 name = "laravel-rust-notifications"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2357,26 +2377,6 @@ dependencies = [
  "serde",
  "sha2",
  "subtle",
-]
-
-[[package]]
-name = "laravel-rust-tenants"
-version = "0.1.0"
-dependencies = [
- "hickory-resolver",
- "laravel-rust",
- "laravel-rust-api-tokens",
- "laravel-rust-core",
- "laravel-rust-mcp-access",
- "laravel-rust-support",
- "laravel-rust-wayfinder",
- "postgres-protocol",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "ts-rs",
- "url",
 ]
 
 [[package]]

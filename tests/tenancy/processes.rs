@@ -9,7 +9,7 @@ use laravel::queue::{Queueable, job};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
-use laravel_rust_tenants::{Tenant, connection_name, run};
+use laravel_rust_multi_tenant::{Tenant, connection_name, run};
 
 use crate::common::{self, Markers, TestTenant, bounded};
 
@@ -22,7 +22,7 @@ pub struct WriteNote {
 #[job]
 impl WriteNote {
     async fn handle(self) -> laravel::Result<()> {
-        let slug = laravel_rust_tenants::current().map_or_default(|tenant| tenant.slug);
+        let slug = laravel_rust_multi_tenant::current().map_or_default(|tenant| tenant.slug);
         let pool = laravel::config()
             .database
             .connections
@@ -237,7 +237,7 @@ async fn without_queued_jobs_no_tenant_is_asked(app: Application) {
     let central = Central::make(&app).await;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     assert_eq!(notes(&acme).await, ["note of acme"]);
-    laravel_rust_tenants::forget(acme.tenant.id);
+    laravel_rust_multi_tenant::forget(acme.tenant.id);
     laravel::task::sleep(std::time::Duration::from_millis(200)).await;
 
     bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
@@ -414,7 +414,7 @@ async fn a_tenant_whose_database_fails_holds_up_no_other(app: Application) {
     wait_for_request(&acme).await;
     wait_for_request(&globex).await;
     update!(acme.tenant { db_password: "not its password" }).await.unwrap();
-    laravel_rust_tenants::forget(acme.tenant.id);
+    laravel_rust_multi_tenant::forget(acme.tenant.id);
 
     bounded(app.command("tenants:work --stop-when-empty --recheck 0"))
         .await
@@ -604,10 +604,12 @@ async fn a_tenants_process_that_sees_the_provisioning_connection_doesnt_start(_a
 
 #[laravel::test(app = common::tenant_seven)]
 async fn a_tenants_process_is_the_tenant_on_its_own_connection_only(app: Application) {
-    let elsewhere = db::using_connection("elsewhere", async { laravel_rust_tenants::current() }).await;
+    let elsewhere = db::using_connection("elsewhere", async { laravel_rust_multi_tenant::current() }).await;
 
     assert_eq!(
-        laravel_rust_tenants::current().map(|tenant| tenant.slug).as_deref(),
+        laravel_rust_multi_tenant::current()
+            .map(|tenant| tenant.slug)
+            .as_deref(),
         Some("acme")
     );
     assert_eq!(elsewhere, None);
@@ -774,7 +776,7 @@ async fn a_scheduler_past_its_time_is_stopped(app: Application) {
 async fn a_suspended_tenant_without_a_host_is_migrated_too(app: Application) {
     let central = Central::make(&app).await;
     let mut gone = TestTenant::at("gone", "gone.example.test", false).await;
-    update!(gone.tenant { status: laravel_rust_tenants::TenantStatus::Suspended })
+    update!(gone.tenant { status: laravel_rust_multi_tenant::TenantStatus::Suspended })
         .await
         .unwrap();
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
@@ -797,7 +799,7 @@ async fn a_suspended_tenant_without_a_host_is_migrated_too(app: Application) {
 async fn a_tenant_still_being_made_is_left_to_its_making(app: Application) {
     let central = Central::make(&app).await;
     let mut half = TestTenant::at("half", "half.example.test", true).await;
-    update!(half.tenant { status: laravel_rust_tenants::TenantStatus::Provisioning })
+    update!(half.tenant { status: laravel_rust_multi_tenant::TenantStatus::Provisioning })
         .await
         .unwrap();
 
@@ -925,7 +927,7 @@ async fn a_busy_tenant_makes_way_for_the_others(app: Application) {
 
 #[laravel::test(app = common::create)]
 async fn a_tenants_process_without_its_role_and_database_does_not_start(_app: Application) {
-    let fault = common::configure_with(laravel_rust_tenants::TenancyServiceProvider::new)
+    let fault = common::configure_with(laravel_rust_multi_tenant::TenancyServiceProvider::new)
         .with_envs([("TENANCY_TENANT", "7"), ("TENANCY_TENANT_SLUG", "acme")])
         .create()
         .boot()

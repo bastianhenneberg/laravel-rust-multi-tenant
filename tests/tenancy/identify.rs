@@ -5,7 +5,7 @@ use laravel::testing::prelude::*;
 use serde_json::json;
 
 use laravel::model::update;
-use laravel_rust_tenants::{Tenant, TenantStatus};
+use laravel_rust_multi_tenant::{Tenant, TenantStatus};
 
 use crate::common::{self, CENTRAL, TestTenant, as_role, sql};
 
@@ -228,7 +228,7 @@ async fn a_flood_of_made_up_names_holds_up_no_certificate_of_a_tenant(app: Appli
 /// The application with a page that keeps a count in the visitor's session and, with the console's pages, an
 /// Inertia page.
 fn with_a_page() -> Application {
-    common::configure_with(laravel_rust_tenants::TenancyServiceProvider::new)
+    common::configure_with(laravel_rust_multi_tenant::TenancyServiceProvider::new)
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.get("/visits", visits);
@@ -252,7 +252,7 @@ fn with_a_page() -> Application {
 async fn visits(session: Session) -> Json<serde_json::Value> {
     let visits = session.get::<u32>("visits").unwrap_or(0) + 1;
     session.put("visits", visits);
-    let tenant = laravel_rust_tenants::current().map(|tenant| tenant.slug);
+    let tenant = laravel_rust_multi_tenant::current().map(|tenant| tenant.slug);
     Json(json!({ "tenant": tenant, "visits": visits }))
 }
 

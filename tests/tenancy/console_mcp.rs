@@ -8,8 +8,8 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel_rust_api_tokens::{Abilities, Ability, ApiTokensServiceProvider, HasApiTokens, USER};
 use laravel_rust_mcp_access::{Access, McpAccessServiceProvider, McpArea, McpHolder, NewToken, Notice, issue};
-use laravel_rust_tenants::mcp::{TenantHolder, tools};
-use laravel_rust_tenants::{DeleteTenant, ProvisionTenant, Tenant, TenantStatus, run};
+use laravel_rust_multi_tenant::mcp::{TenantHolder, tools};
+use laravel_rust_multi_tenant::{DeleteTenant, ProvisionTenant, Tenant, TenantStatus, run};
 use serde_json::Value;
 
 use crate::common::{TestTenant, tenant_row};
