@@ -160,7 +160,7 @@ A web server that gets certificates when a host is first asked for, as Caddy's `
 }
 ```
 
-The application answers the question only when the web server itself asks: at a loopback address, from a loopback address, without forwarded headers. From anywhere else the path answers `404` as an unknown one does. The framework drops forwarded headers from a proxy it doesn't trust, so the application has to trust its web server on the same machine (`TRUSTED_PROXIES` with `127.0.0.1` and `::1`), as it does anyway to know its visitors' addresses. Past 20 questions a second (`.tls_asks_per_second(n)`) it answers `429`, which Caddy takes as no, so a client that tries many names at the web server can't flood the database. `ask` is a global option of Caddy: on one server, one application with tenants can get its certificates on demand.
+The application answers the question only when the web server itself asks: at a loopback address, from a loopback address, without forwarded headers. From anywhere else the path answers `404` as an unknown one does. The framework drops forwarded headers from a proxy it doesn't trust, so the application has to trust its web server on the same machine (`TRUSTED_PROXIES` with `127.0.0.1` and `::1`), as it does anyway to know its visitors' addresses. An application's own host and an active tenant's are answered every time. Only the names it turns down count: past 20 of them a second (`.tls_asks_per_second(n)`) it answers `429`, which Caddy takes as no. So a client that tries made-up names at the web server holds up no tenant's certificate, and each name costs one lookup of the host at most. `ask` is a global option of Caddy: on one server, one application with tenants can get its certificates on demand.
 
 ## 6. Deleting a tenant, and the worker that makes and deletes them
 
@@ -228,6 +228,8 @@ if let Some(tenant) = current() {
 ```
 
 `current()` names the tenant only while its connection is the default one: code that left the scope sees none. Work run as one tenant inside another's returns to the outer tenant when it ends. `run` gives the work a context of its own, as a job gets: what the caller remembered for its request or command, such as a feature flag's value or a `laravel::once` value, the work neither sees nor changes, and no account is signed in inside it; the language the caller chose stays. After a tenant's password changed, `forget(tenant.id)` drops its connection, and the next request makes it again.
+
+What belongs to the whole installation rather than to one tenant, such as a switch of the process all tenants' requests run in, asks `is_central().await?` first: `true` only in the application's own process, for one of its own hosts. The console does the same.
 
 ## Jobs, the scheduler and migrations
 

@@ -92,10 +92,10 @@ fn is_loopback_authority(authority: &str) -> bool {
 }
 
 /// `200` when the web server may get a certificate for `?domain=`: an application's own host, or a verified host of an
-/// active tenant. `404` for every other name, `429` past the limit, so a client that tries many names at the web server
-/// can't flood the database.
+/// active tenant, however many other names are asked at the same time. `404` for every other name, and `429` once too
+/// many of those come in a second, so that a client trying made-up names at the web server can't hold up a tenant's
+/// certificate, while its flood ends at the limit.
 async fn tls_ask(request: &Request, settings: &Settings) -> laravel::Result<Response> {
-    rate_limit::attempt("tenancy:tls-ask", Limit::per_second(settings.tls_asks_per_second)).await??;
     let asked = request
         .uri()
         .query()
@@ -109,11 +109,14 @@ async fn tls_ask(request: &Request, settings: &Settings) -> laravel::Result<Resp
     if settings.is_central(&asked.trim().trim_end_matches('.').to_ascii_lowercase()) {
         return Ok(Response::new(()));
     }
-    let Ok(host) = host_name(&asked) else {
-        return Err(laravel::abort(404).context(format!("`{asked}` is no host name")));
+    let refusal = match host_name(&asked) {
+        Ok(host) => match Tenant::serving(&host).await? {
+            Some(tenant) if tenant.status == TenantStatus::Active => return Ok(Response::new(())),
+            _ => format!("no active tenant answers at `{host}`"),
+        },
+        Err(_) => format!("`{asked}` is no host name"),
     };
-    match Tenant::serving(&host).await? {
-        Some(tenant) if tenant.status == TenantStatus::Active => Ok(Response::new(())),
-        _ => Err(laravel::abort(404).context(format!("no active tenant answers at `{host}`"))),
-    }
+    rate_limit::attempt("tenancy:tls-ask", Limit::per_second(settings.tls_asks_per_second)).await??;
+
+    Err(laravel::abort(404).context(refusal))
 }

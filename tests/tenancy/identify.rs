@@ -210,6 +210,21 @@ async fn the_web_servers_questions_are_limited(app: Application) {
     assert_eq!(answers, [404, 429]);
 }
 
+#[laravel::test(app = common::with_few_tls_asks)]
+async fn a_flood_of_made_up_names_holds_up_no_certificate_of_a_tenant(app: Application) {
+    common::tenant_row("acme", TenantStatus::Active).await;
+    app.freeze_second();
+    let mut flood = Vec::new();
+    for name in 1..=5 {
+        flood.push(common::tls_asked(&app, &format!("evil-{name}.test")).await);
+    }
+
+    assert_eq!(flood, [404, 429, 429, 429, 429]);
+    assert_eq!(common::tls_asked(&app, "acme.central.test").await, 200);
+    assert_eq!(common::tls_asked(&app, CENTRAL).await, 200);
+    assert_eq!(common::tls_asked(&app, "evil-6.test").await, 429);
+}
+
 /// The application with a page that keeps a count in the visitor's session and, with the console's pages, an
 /// Inertia page.
 fn with_a_page() -> Application {

@@ -214,6 +214,13 @@ pub(crate) async fn allowed(operator: &impl TenantOperator) -> laravel::Result<(
 }
 
 /// Whether this runs outside every tenant: in the application's own process, for one of its own hosts.
-pub(crate) async fn is_central() -> laravel::Result<bool> {
+///
+/// What belongs to the whole installation rather than to one tenant, such as a switch of the process every tenant's
+/// requests run in, asks this before it shows or changes anything, as the console does.
+///
+/// # Errors
+///
+/// When the package's settings can't be resolved, as before its provider is registered.
+pub async fn is_central() -> laravel::Result<bool> {
     Ok(laravel::resolve::<Settings>().await?.process_tenant.is_none() && current().is_none())
 }

@@ -160,7 +160,7 @@ Ein Webserver, der Zertifikate holt, wenn ein Host zum ersten Mal aufgerufen wir
 }
 ```
 
-Die Anwendung beantwortet die Frage nur, wenn der Webserver selbst fragt: an eine Loopback-Adresse, von einer Loopback-Adresse, ohne Forwarded-Header. Von überall sonst antwortet der Pfad `404` wie ein unbekannter. Das Framework verwirft die Forwarded-Header eines Proxys, dem es nicht vertraut; die Anwendung muss ihrem Webserver auf derselben Maschine also vertrauen (`TRUSTED_PROXIES` mit `127.0.0.1` und `::1`), wie sie es ohnehin tut, um die Adressen ihrer Besucher zu kennen. Über 20 Fragen je Sekunde (`.tls_asks_per_second(n)`) antwortet sie `429`, was Caddy als Nein nimmt; wer am Webserver viele Namen durchprobiert, überlastet also nicht die Datenbank. `ask` ist eine globale Option von Caddy: Auf einem Server kann eine Anwendung mit Mandanten ihre Zertifikate auf Abruf holen.
+Die Anwendung beantwortet die Frage nur, wenn der Webserver selbst fragt: an eine Loopback-Adresse, von einer Loopback-Adresse, ohne Forwarded-Header. Von überall sonst antwortet der Pfad `404` wie ein unbekannter. Das Framework verwirft die Forwarded-Header eines Proxys, dem es nicht vertraut; die Anwendung muss ihrem Webserver auf derselben Maschine also vertrauen (`TRUSTED_PROXIES` mit `127.0.0.1` und `::1`), wie sie es ohnehin tut, um die Adressen ihrer Besucher zu kennen. Ein eigener Host der Anwendung und der eines aktiven Mandanten werden jedes Mal beantwortet. Nur die abgelehnten Namen zählen: Über 20 davon je Sekunde (`.tls_asks_per_second(n)`) antwortet sie `429`, was Caddy als Nein nimmt. Wer am Webserver erfundene Namen durchprobiert, hält also kein Zertifikat eines Mandanten auf, und jeder Name kostet höchstens eine Abfrage des Hosts. `ask` ist eine globale Option von Caddy: Auf einem Server kann eine Anwendung mit Mandanten ihre Zertifikate auf Abruf holen.
 
 ## 6. Einen Mandanten löschen, und der Worker, der sie anlegt und löscht
 
@@ -228,6 +228,8 @@ if let Some(tenant) = current() {
 ```
 
 `current()` nennt den Mandanten nur, solange seine Verbindung die Standardverbindung ist: Code, der den Scope verlassen hat, sieht keinen. Arbeit als ein Mandant innerhalb eines anderen kehrt an ihrem Ende zum äußeren Mandanten zurück. `run` gibt der Arbeit einen eigenen Kontext, wie ihn ein Job bekommt: Was sich der Aufrufer für seine Anfrage oder seinen Befehl gemerkt hat, etwa den Wert eines Feature-Flags oder einen `laravel::once`-Wert, sieht und ändert die Arbeit nicht, und angemeldet ist darin niemand; die Sprache des Aufrufers bleibt. Nach einem neuen Passwort verwirft `forget(tenant.id)` die Verbindung des Mandanten; die nächste Anfrage baut sie neu.
+
+Was der ganzen Installation gehört statt einem Mandanten, etwa ein Schalter des Prozesses, in dem die Anfragen aller Mandanten laufen, fragt zuerst `is_central().await?`: `true` nur im eigenen Prozess der Anwendung, für einen ihrer eigenen Hosts. Die Konsole macht es genauso.
 
 ## Jobs, Planer und Migrationen
 

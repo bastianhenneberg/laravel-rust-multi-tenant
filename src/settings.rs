@@ -36,7 +36,7 @@ pub(crate) struct Settings {
     pub(crate) domain_checks: DomainChecks,
     /// The DNS servers the checks ask; the system's unless set.
     pub(crate) nameservers: Vec<SocketAddr>,
-    /// The questions `/tenancy/tls-ask` answers each second at most.
+    /// The names `/tenancy/tls-ask` turns down each second at most.
     pub(crate) tls_asks_per_second: u32,
     /// The folder a deleted tenant's database is dumped to before it is dropped.
     pub(crate) deleted_dumps: PathBuf,

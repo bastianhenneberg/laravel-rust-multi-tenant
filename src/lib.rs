@@ -56,7 +56,7 @@ pub use connection::{connection_name, forget};
 pub use deletion::{DeleteTenant, delete, delete_queued};
 pub use domains::{CheckDomain, DomainChecks, DomainLapsed, PROOF_LABEL, Verification};
 pub use operation::{NewTenantInput, TenantFilter};
-pub use operator::{TenantAction, TenantChange, TenantChoice, TenantOperator, TenantSetting};
+pub use operator::{TenantAction, TenantChange, TenantChoice, TenantOperator, TenantSetting, is_central};
 pub use provision::{DiscardTenant, NewTenant, ProvisionTenant, QUEUE, create, create_queued, discard};
 pub use refusal::Refusal;
 pub use scope::{CurrentTenant, current, run};
@@ -160,8 +160,8 @@ impl TenancyServiceProvider {
         self
     }
 
-    /// The questions `/tenancy/tls-ask` answers each second at most, 20 unless set; past that it answers `429`, which a
-    /// web server takes as no.
+    /// The names `/tenancy/tls-ask` turns down each second at most, 20 unless set; past that it answers `429`, which a
+    /// web server takes as no. An application's own host and a tenant's are answered however many names come.
     #[must_use]
     pub const fn tls_asks_per_second(mut self, asks: u32) -> Self {
         self.tls_asks_per_second = Some(asks);

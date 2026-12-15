@@ -46,8 +46,8 @@ All notable changes to this crate are documented here. The format follows
   answer changes nothing. `DomainChecks`, `TenancyServiceProvider::domain_checks` and `nameservers`.
 - A tenant's other hosts answer `308` to its primary host, with the same path and query.
 - `GET /tenancy/tls-ask?domain=<host>` for a web server that gets certificates on demand: `200` for the application's
-  own hosts and the proven hosts of active tenants, asked only by the web server on the same machine, at most 20 times
-  a second (`TenancyServiceProvider::tls_asks_per_second`).
+  own hosts and the proven hosts of active tenants, every time, asked only by the web server on the same machine; past
+  20 names a second it turns down, `429` (`TenancyServiceProvider::tls_asks_per_second`).
 - `tenants:delete`, `delete`, `delete_queued` and the job `DeleteTenant`: a suspended tenant, once its slug confirms it,
   is dumped with `pg_dump` into a private folder (`TenancyServiceProvider::keep_deleted_in`, by default
   `storage/app/tenants/deleted`), then its database, role and rows are dropped; a failed dump drops nothing and
@@ -61,7 +61,8 @@ All notable changes to this crate are documented here. The format follows
   `PATH`, `HOME` and the language of the environment.
 - The console: `routes` (pages with the feature `ui` and `laravel tenants:ui`, JSON without it) and, with the feature
   `mcp`, `mcp::tools` and `mcp::TenantHolder`, for whom `TenantOperator::may_operate_tenants` says yes, at the
-  application's own hosts only. `TenantOperator::noted` hears of every change (`TenantChange`, `TenantAction`);
+  application's own hosts only. `is_central`, for what of the application belongs to the whole installation.
+  `TenantOperator::noted` hears of every change (`TenantChange`, `TenantAction`);
   `TenantSetting` and `TenantChoice` let the console set what the application offers, in the tenant's scope.
   `Refusal` names why an input can't be taken, as a key of the package's wording in German and English.
 - `CheckDomain`: looks at a customer's domain's record soon, as the console's "check now" does.
