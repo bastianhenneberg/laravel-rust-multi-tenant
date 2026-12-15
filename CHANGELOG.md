@@ -3,6 +3,50 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.2.0 – 2026-12-16
+
+Built on laravel-rust-mcp-access 0.10. A tenant's jobs send their mails under the tenant's name, deleting a tenant
+tells the application so it can remove the tenant's files, and a flood of made-up names at `tls-ask` no longer costs
+the database a query per name.
+
+### Upgrading
+
+- With the feature `mcp`, raise laravel-rust-mcp-access to `0.10` in the same step, as its README's "Upgrading from
+  0.9" describes: `McpHolder::may_reach` takes a `Reach`, `resource` takes the issuer, and `mcp-access.conflict` needs
+  a translation. `mcp::TenantHolder` and `mcp::tools` are unchanged.
+- A tenant's process gets the tenant's name as `APP_NAME` instead of `TENANCY_TENANT_NAME`. Code that read
+  `config().app.name` in a tenant's job and expected the application's name gets the tenant's; `current()` names the
+  tenant as before.
+- `tls_asks_per_second` counts in each process of the application instead of in the cache store: with several web
+  processes, the web server may get that many refusals a second from each.
+
+### Added
+
+- `TenantDeleted { tenant_id, slug }`: dispatched once a deleted tenant's database and role are dropped, before its
+  rows go, so the application removes what it keeps of the tenant elsewhere, such as its files. A listener that fails
+  leaves the tenant being deleted with why, and deleting it again dispatches the event again.
+
+### Changed
+
+- A tenant's process runs with the tenant's name as `APP_NAME`, so its queued mails carry it, in `app_name` and as the
+  sender's name, unless the operator named a sender of their own in `MAIL_FROM_NAME`. The cache prefix and the session
+  cookie stay the application's, so a tenant's jobs see what its requests cached.
+- `/tenancy/tls-ask` looks up each name on its own only up to the limit. Past it, a name is found among the hosts that
+  answer, read once a second: a flood of made-up names costs the database one query a second instead of two per name,
+  also when they are asked at the same time: during a reading, a host among those read last is answered at once and
+  any other name waits for it, up to a second. A tenant's host still gets its certificate. Up to the limit a name is
+  one query, as before.
+- laravel-rust-mcp-access 0.10: a writing tool's call that the database ends for a conflict with another runs again.
+  What the tools write goes to the central database in the call's transaction, so nothing is created, queued or noted
+  twice.
+
+### Documentation
+
+- How a refused host's error page comes in the visitor's language: a middleware the application prepends renders the
+  refusal, which the framework would render after all middleware, outside of any language.
+- A mail sent at once, not queued, in a request to a tenant's host still carries `APP_NAME`; the framework reads the
+  name once per process.
+
 ## 0.1.0 – 2026-12-15
 
 ### Added
