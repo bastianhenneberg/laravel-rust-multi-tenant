@@ -140,7 +140,9 @@ impl Provisioning {
 }
 
 /// Closes `postgres` and `template1` to every role, as a server set up for tenants has them, once and one program at a
-/// time: two changes to one database's privileges at once fail. The tests' server is a throwaway one.
+/// time: two changes to one database's privileges at once fail. So can one while the server itself updates the
+/// database's row, such as autovacuum does, with `tuple concurrently updated`, which a few tries outlast. The tests'
+/// server is a throwaway one.
 async fn close_the_servers_databases(admin: &Connection) {
     static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if CLOSED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -148,9 +150,18 @@ async fn close_the_servers_databases(admin: &Connection) {
     }
     common::sql(
         admin,
-        "SELECT pg_advisory_lock(7310); \
-         REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC; \
-         SELECT pg_advisory_unlock(7310)"
+        "DO $$ BEGIN \
+             PERFORM pg_advisory_xact_lock(7310); \
+             FOR attempt IN 1..9 LOOP \
+                 BEGIN \
+                     REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC; \
+                     RETURN; \
+                 EXCEPTION WHEN internal_error THEN \
+                     PERFORM pg_sleep(0.05 * attempt); \
+                 END; \
+             END LOOP; \
+             REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC; \
+         END $$"
             .to_owned(),
     )
     .await;
