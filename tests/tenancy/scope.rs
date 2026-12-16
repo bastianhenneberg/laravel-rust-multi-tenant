@@ -88,7 +88,7 @@ async fn a_tenants_role_opens_no_other_database(_app: Application) {
 }
 
 #[laravel::test(app = common::create)]
-async fn cancelled_work_of_another_tenant_inside_returns_to_the_first(_app: Application) {
+async fn canceled_work_of_another_tenant_inside_returns_to_the_first(_app: Application) {
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
     let globex = TestTenant::at("globex", "shop.globex.test", true).await;
 
