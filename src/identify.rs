@@ -35,7 +35,7 @@ impl Middleware for IdentifyTenant {
         if is_tls_ask(&request) {
             return tls_ask(&request, &settings).await;
         }
-        let host = request.host().to_ascii_lowercase();
+        let host = bare(&request.host());
         if settings.is_central(&host) {
             return Ok(next.run(request).await);
         }
@@ -64,6 +64,11 @@ impl Middleware for IdentifyTenant {
         let connection = register(&tenant, &settings)?;
         Ok(serve(&tenant, connection, next.run(request)).await)
     }
+}
+
+/// `host` as tenants' hosts are kept: in lower case, without the one dot that may end a fully qualified name.
+fn bare(host: &str) -> String {
+    host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase()
 }
 
 /// Whether the request is the web server's own question: made to [`TLS_ASK`] at a loopback address, from a loopback

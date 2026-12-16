@@ -149,6 +149,34 @@ async fn a_tenants_other_hosts_lead_to_its_primary_one(app: Application) {
 }
 
 #[laravel::test(app = common::create)]
+async fn a_host_with_the_dot_that_ends_a_fully_qualified_name_is_the_host_without_it(app: Application) {
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let id = acme.tenant.id;
+    laravel::db::query!(
+        "INSERT INTO tenant_domains (tenant_id, host, kind, is_primary, verification_token, verified_at) \
+         VALUES ({id}, 'www.acme-shop.test', 'custom', false, 'token', now())"
+    )
+    .insert()
+    .await
+    .unwrap();
+
+    let at_primary = app.get("/api/whoami").header("host", "ACME.example.test.:8443").await;
+    let at_other = app.get("/api/whoami").header("host", "www.acme-shop.test.").await;
+    let central = app.get("/api/whoami").header("host", format!("{CENTRAL}.")).await;
+    let two_dots = app.get("/api/whoami").header("host", "acme.example.test..").await;
+
+    at_primary
+        .assert_ok()
+        .assert_json(json!({ "tenant": "acme", "note": "note of acme" }));
+    at_other
+        .assert_status(308)
+        .assert_header("location", "http://acme.example.test/api/whoami");
+    central.assert_ok().assert_json(json!({ "tenant": null }));
+    two_dots.assert_status(404);
+    acme.drop().await;
+}
+
+#[laravel::test(app = common::create)]
 async fn the_web_server_may_get_certificates_only_for_hosts_that_answer(app: Application) {
     let active = common::tenant_row("acme", TenantStatus::Active).await;
     let suspended = common::tenant_row("halt", TenantStatus::Suspended).await;
