@@ -3,6 +3,22 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.2.1 – 2026-12-16
+
+### Fixed
+
+- A request to a host with the dot that ends a fully qualified name, such as `acme.example.com.`, runs as the tenant
+  at `acme.example.com` instead of answering `404`, and at the application's own host as nobody, as laravel-rust-oauth
+  already reads such a host. A tenant's other host with the dot leads to its primary host, as without it; two dots stay
+  `404`.
+
+### Documentation
+
+- The README's examples compile as doctests instead of being `ignore`d: `docs/readme-examples.md` has each one with
+  what it needs around it, and `tests/readme.rs` keeps both READMEs showing the same code. The crate ships the file,
+  so its doctests compile from the published crate too. The listener of "Deleting a tenant" returns `Ok(())` after
+  queueing its job: `dispatch()` gives the job's id.
+
 ## 0.2.0 – 2026-12-16
 
 Built on laravel-rust-mcp-access 0.10. A tenant's jobs send their mails under the tenant's name, deleting a tenant
