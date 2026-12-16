@@ -1,10 +1,23 @@
+# Every Monday one pull request per ecosystem with the minor and patch raises; a major version comes on its own.
 version: 2
 updates:
-    - package-ecosystem: github-actions
-      directory: /
-      schedule:
-          interval: weekly
     - package-ecosystem: cargo
       directory: /
       schedule:
           interval: weekly
+          day: monday
+      # Our own packages are raised with a release of this one: in 0.x a minor version breaks, and which version this
+      # package asks for is a decision of its own.
+      ignore:
+          - dependency-name: 'laravel-rust-*'
+      groups:
+          cargo:
+              update-types: [minor, patch]
+    - package-ecosystem: github-actions
+      directory: /
+      schedule:
+          interval: weekly
+          day: monday
+      groups:
+          github-actions:
+              update-types: [minor, patch]
