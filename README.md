@@ -6,7 +6,7 @@ This is a community package. It is not made, maintained or endorsed by Laravel. 
 
 **Early release.** This package is young, and its API may still change before 1.0. Versions follow semver: a change that breaks your code comes with a new minor version (0.x) and a note in CHANGELOG.md. Report vulnerabilities privately as described in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/SECURITY.md).
 
-```rust,ignore
+```rust
 use laravel_rust_multi_tenant::TenancyServiceProvider;
 
 providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"]));
@@ -32,7 +32,7 @@ cargo add laravel-rust-multi-tenant
 
 ## 2. Register the provider
 
-```rust,ignore
+```rust
 // src/app.rs
 .with_providers(|providers| {
     providers.add(TenancyServiceProvider::new());
@@ -48,7 +48,7 @@ The provider replaces the framework's host check (`TrustHosts`, see [Framework g
 
 The tenant is found by the first global middleware, so an unknown host (`404`) or a suspended tenant (`503`) is turned away before the application's language middleware runs. The framework renders that refusal's page, `errors/404.html` or `errors/503.html`, after all middleware, outside of any language, so the page shows the bare keys of its texts. Place a middleware first that renders the refusal itself, in the visitor's language, such as with laravel-rust-localization:
 
-```rust,ignore
+```rust
 use laravel::http::{Next, middleware};
 use laravel::prelude::*;
 use laravel_rust_localization::{Detector, Scope, Translator};
@@ -126,7 +126,7 @@ GRANT CONNECT ON DATABASE app TO app, tenancy_provisioner;
 REVOKE CONNECT, TEMPORARY ON DATABASE app, postgres, template1 FROM PUBLIC;
 ```
 
-```rust,ignore
+```rust
 TenancyServiceProvider::new()
     .subdomains_of("example.com")       // acme.example.com instead of a subdomain of APP_URL's host
     .reserved(["billing", "status"])    // more labels no tenant gets
@@ -164,7 +164,7 @@ Until it is proven, adding a domain is only a claim. Several tenants may claim t
 
 A lapsed domain is reported to the application's error handler, and the event `DomainLapsed` lets the application tell the tenant. When its record shows again within 7 days, the domain answers again, but it doesn't take the primary host back. A name server that gives no answer (a timeout, `SERVFAIL`) changes nothing, so an outage of DNS never takes a domain away. The checks ask the system's name servers, at most 8 at a time, with nothing remembered from one run to the next; the rhythm is the provider's:
 
-```rust,ignore
+```rust
 TenancyServiceProvider::new()
     .domain_checks(
         DomainChecks::new()
@@ -211,10 +211,11 @@ Only a suspended tenant is deleted, and only once its slug is typed again. Its s
 
 What the application keeps of a tenant outside its database, such as its files, the package doesn't know. Once the database and the role are dropped, and before the rows go, it dispatches `TenantDeleted { tenant_id, slug }`; a listener removes the rest, best by queueing a job:
 
-```rust,ignore
+```rust
 #[listener]
 async fn delete_its_files(deleted: Event<TenantDeleted>) -> laravel::Result<()> {
-    DeleteTenantFiles { tenant_id: deleted.tenant_id }.dispatch().await
+    DeleteTenantFiles { tenant_id: deleted.tenant_id }.dispatch().await?;
+    Ok(())
 }
 ```
 
@@ -232,7 +233,7 @@ The application's other workers leave that queue alone, and this one works no ot
 
 Pages and MCP tools to look after the tenants: list and find them, make one, suspend, activate and delete it, add a customer's domain, prove it, make it primary or remove it, and set what the application lets the console set for a tenant. Every change is noted to the application, such as for its audit log.
 
-```rust,ignore
+```rust
 use laravel_rust_multi_tenant::{TenantAction, TenantChange, TenantOperator, TenantSetting};
 
 impl TenantOperator for User {
@@ -266,7 +267,7 @@ Other packages of this family switch on and off while the application runs. This
 
 ## Running as a tenant
 
-```rust,ignore
+```rust
 use laravel_rust_multi_tenant::{current, run};
 
 let users = run(&tenant, async { User::query().count().await }).await??;

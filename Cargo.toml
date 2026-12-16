@@ -10,7 +10,18 @@ documentation = "https://docs.rs/laravel-rust-multi-tenant"
 readme = "README.md"
 keywords = ["laravel", "tenancy", "multi-tenant", "saas", "postgres"]
 categories = ["web-programming"]
-include = ["/src/**", "/database/**", "/resources/**", "/build.rs", "/Cargo.toml", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+include = [
+    "/src/**",
+    "/database/**",
+    "/resources/**",
+    "/build.rs",
+    "/Cargo.toml",
+    "/README.md",
+    "/docs/readme-examples.md",
+    "/docs/doctests/**",
+    "/LICENSE",
+    "/CHANGELOG.md",
+]
 
 # Tenants keep their own PostgreSQL databases; docs.rs gets the driver an application picks.
 [package.metadata.docs.rs]
@@ -18,7 +29,9 @@ features = ["laravel-rust/database-postgres"]
 
 # The migrations are loaded by `laravel::db::migrations!` from their folders, not through `mod` lines.
 [package.metadata.cargo-shear]
-ignored-paths = ["database/migrations/*.rs", "tests/migrations/*.rs"]
+ignored-paths = ["database/migrations/*.rs", "tests/migrations/*.rs", "docs/doctests/*.rs"]
+# Only in the README's doctests, which cargo-shear doesn't read; see the dev-dependency's comment.
+ignored = ["laravel-rust-localization"]
 
 [dependencies]
 laravel-rust = { version = "0.3.0", default-features = false, features = ["database"] }
@@ -83,6 +96,9 @@ laravel-rust-api-tokens = "0.6"
 tokio = { version = "1", features = ["macros", "rt", "sync", "test-util", "time"] }
 # A folder of each test's own for the files its processes leave, which goes with the test.
 tempfile = "3"
+# The README's error pages in the visitor's language, compiled as the doctest of its example; without its Inertia and
+# templates, so the tests without the `ui` feature still build the framework without them.
+laravel-rust-localization = { version = "0.6", default-features = false }
 # With `redis`, so the tests see a Redis store refused.
 laravel-rust = { version = "0.3.0", default-features = false, features = ["database", "database-postgres", "redis"] }
 # Lint set of the Pragmatic Rust Guidelines (M-STATIC-VERIFICATION), plus the rules of AGENTS.md.

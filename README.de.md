@@ -6,7 +6,7 @@ Dies ist ein Community-Paket. Es wird nicht von Laravel gebaut, gepflegt oder em
 
 **Frühe Version.** Dieses Paket ist jung, seine API kann sich bis 1.0 noch ändern. Die Versionen folgen semver: Eine Änderung, die bestehenden Code bricht, kommt mit einer neuen Minor-Version (0.x) und einem Eintrag in CHANGELOG.md. Sicherheitslücken bitte vertraulich melden, wie in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/SECURITY.md) beschrieben.
 
-```rust,ignore
+```rust
 use laravel_rust_multi_tenant::TenancyServiceProvider;
 
 providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"]));
@@ -32,7 +32,7 @@ cargo add laravel-rust-multi-tenant
 
 ## 2. Provider registrieren
 
-```rust,ignore
+```rust
 // src/app.rs
 .with_providers(|providers| {
     providers.add(TenancyServiceProvider::new());
@@ -48,7 +48,7 @@ Der Provider ersetzt die Host-Prüfung des Frameworks (`TrustHosts`, siehe [Lüc
 
 Den Mandanten findet die erste globale Middleware, ein unbekannter Host (`404`) oder ein gesperrter Mandant (`503`) wird also abgewiesen, bevor die Sprach-Middleware der Anwendung läuft. Die Seite dieser Abweisung, `errors/404.html` oder `errors/503.html`, rendert das Framework nach aller Middleware, außerhalb jeder Sprache, und sie zeigt die bloßen Schlüssel ihrer Texte. Stelle eine Middleware voran, die die Abweisung selbst rendert, in der Sprache des Besuchers, etwa mit laravel-rust-localization:
 
-```rust,ignore
+```rust
 use laravel::http::{Next, middleware};
 use laravel::prelude::*;
 use laravel_rust_localization::{Detector, Scope, Translator};
@@ -126,7 +126,7 @@ GRANT CONNECT ON DATABASE app TO app, tenancy_provisioner;
 REVOKE CONNECT, TEMPORARY ON DATABASE app, postgres, template1 FROM PUBLIC;
 ```
 
-```rust,ignore
+```rust
 TenancyServiceProvider::new()
     .subdomains_of("example.com")       // acme.example.com statt einer Subdomain des Hosts aus APP_URL
     .reserved(["billing", "status"])    // weitere Labels, die kein Mandant bekommt
@@ -164,7 +164,7 @@ Bis zum Nachweis ist eine hinzugefügte Domain nur ein Anspruch. Mehrere Mandant
 
 Eine ausgesetzte Domain wird an die Fehlerbehandlung der Anwendung gemeldet, und mit dem Ereignis `DomainLapsed` kann die Anwendung den Mandanten benachrichtigen. Zeigt sich ihr Eintrag binnen 7 Tagen wieder, antwortet die Domain wieder, wird aber nicht von selbst wieder primär. Ein Nameserver, der keine Antwort gibt (Zeitüberschreitung, `SERVFAIL`), ändert nichts; ein DNS-Ausfall nimmt also nie eine Domain weg. Die Prüfungen fragen die Nameserver des Systems, höchstens 8 zugleich, und merken sich nichts von einem Lauf zum nächsten. Den Rhythmus legt der Provider fest:
 
-```rust,ignore
+```rust
 TenancyServiceProvider::new()
     .domain_checks(
         DomainChecks::new()
@@ -211,10 +211,11 @@ Gelöscht wird nur ein gesperrter Mandant, und erst, wenn sein Kürzel noch einm
 
 Was die Anwendung außerhalb der Datenbank von einem Mandanten aufbewahrt, etwa seine Dateien, kennt das Paket nicht. Sind Datenbank und Rolle gelöscht, und bevor die Zeilen gehen, löst es `TenantDeleted { tenant_id, slug }` aus; ein Listener entfernt den Rest, am besten, indem er einen Job einreiht:
 
-```rust,ignore
+```rust
 #[listener]
 async fn delete_its_files(deleted: Event<TenantDeleted>) -> laravel::Result<()> {
-    DeleteTenantFiles { tenant_id: deleted.tenant_id }.dispatch().await
+    DeleteTenantFiles { tenant_id: deleted.tenant_id }.dispatch().await?;
+    Ok(())
 }
 ```
 
@@ -232,7 +233,7 @@ Die anderen Worker der Anwendung lassen diese Queue in Ruhe, und dieser bedient 
 
 Seiten und MCP-Werkzeuge, um die Mandanten zu betreuen: sie auflisten und finden, einen anlegen, sperren, aktivieren und löschen, eine Domain eines Kunden hinzufügen, belegen lassen, zur Hauptdomain machen oder entfernen, und einstellen, was die Anwendung der Konsole für einen Mandanten einstellen lässt. Jede Änderung wird der Anwendung gemeldet, etwa für ihr Änderungsprotokoll.
 
-```rust,ignore
+```rust
 use laravel_rust_multi_tenant::{TenantAction, TenantChange, TenantOperator, TenantSetting};
 
 impl TenantOperator for User {
@@ -266,7 +267,7 @@ Andere Pakete dieser Reihe lassen sich im laufenden Betrieb an- und ausschalten.
 
 ## Als Mandant ausführen
 
-```rust,ignore
+```rust
 use laravel_rust_multi_tenant::{current, run};
 
 let users = run(&tenant, async { User::query().count().await }).await??;

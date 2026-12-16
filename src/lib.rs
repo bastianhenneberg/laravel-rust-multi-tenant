@@ -349,3 +349,8 @@ pub fn routes<U: TenantOperator>(route: &mut Router) {
             route.put("/{tenant}/settings/{setting}", http::change_setting::<U>);
         });
 }
+
+// The README's examples need an application, so they compile without running.
+#[doc = include_str!("../docs/readme-examples.md")]
+#[cfg(doctest)]
+struct ReadmeExamples;
