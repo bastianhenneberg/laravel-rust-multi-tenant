@@ -17,15 +17,18 @@ All notable changes to this crate are documented here. The format follows
   reads such a request as made to `localhost`, so with `localhost` among the application's own hosts it was served as
   one of them. A request to `localhost` itself is served as before, and so are the requests a server makes to the
   application's own port, such as `/up` and the web server's `tls-ask` at `127.0.0.1`.
-- A new tenant's name is refused when it holds a character of a Unicode category that isn't shown as text: a control
-  (Cc, a tab and a line break included), a format character (Cf: the bidi embeddings, overrides, isolates and marks,
-  the zero-width space, the byte order mark, the tag characters), one for private use (Co), or a line or paragraph
-  separator (Zl, Zp). The form and the tool `tenant_create` answer with the field `name` and
-  `tenants.refused.name_characters`, and `create_queued` with `422`. Only the two joiners, U+200C and U+200D, stay
-  allowed, between two characters that are shown, as Persian and Indic words and emoji sequences such as a family need
-  them; an emoji flag of a region, which is made of tag characters, is refused. Tenants made before keep their names.
-  `Refusal` has the new variant `NameCharacters`. Run `laravel multi-tenant:ui` for the new key's words, in English
-  and German; `assert_ui_current` fails until then.
+- A new tenant's name is refused when it holds a character that isn't shown as text: one of the Unicode categories
+  control (Cc, a tab and a line break included), format (Cf: the bidi embeddings, overrides, isolates and marks, the
+  zero-width space, the byte order mark, the tag characters), private use (Co) or line and paragraph separator (Zl,
+  Zp), a default ignorable code point (the Hangul fillers, the combining grapheme joiner, the variation selectors), or
+  a noncharacter. The form and the tool `tenant_create` answer with the field `name` and
+  `tenants.refused.name_characters`, and `create_queued` with `422`. Three uses stay allowed: the joiners U+200C and
+  U+200D between two characters that are shown, as Persian and Indic words and emoji sequences such as a family need
+  them, and the presentation selectors U+FE0E and U+FE0F right after a character that is shown, as in an emoji. An
+  emoji flag of a region, made of tag characters, is refused. So is a variation selector in a Japanese name, as in the
+  registered spelling of 葛城: the character without its variation is the same word. Tenants made before keep their
+  names. `Refusal` has the new variant `NameCharacters`. Run `laravel multi-tenant:ui` for the new key's words, in
+  English and German; `assert_ui_current` fails until then.
 - A central database whose name in `DATABASE_URL` is percent-encoded (`my%5Fapp`) now names a new tenant's database
   after the decoded name (`my_app_acme`), as the driver connects to it. A tenant made before keeps the database its
   row names.
@@ -44,12 +47,13 @@ All notable changes to this crate are documented here. The format follows
   looked up as hosts are kept, without the dot that may end it.
 - A tenant's name holds only characters that are shown as text: none that turns the direction of its text, which a
   mail or a page would show as another name, none that breaks it into lines, and no tag characters, which carry text a
-  reader doesn't see and a program reading the name does; a NUL in it answered `500`. See "Upgrading".
+  reader doesn't see and a program reading the name does, and none a renderer shows as nothing, such as a Hangul
+  filler, which made a name that looks empty; a NUL in it answered `500`. See "Upgrading".
 
 ### Added
 
 - Dependency `icu_properties` 2.4 (Unicode-3.0, ICU4X of the Unicode Consortium), already in the build through
-  `hickory-resolver`: the rule for a tenant's name goes by the Unicode category of its characters.
+  `hickory-resolver`: the rule for a tenant's name goes by the Unicode properties of its characters.
 
 ### Fixed
 

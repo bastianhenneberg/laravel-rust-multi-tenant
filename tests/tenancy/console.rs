@@ -461,6 +461,16 @@ async fn what_cant_be_taken_is_named_by_its_field_and_nothing_is_made(app: Appli
             Some("tenants.refused.name_characters"),
         ),
         (
+            json!({ "slug": "globex", "name": "\u{3164}" }),
+            "name",
+            Some("tenants.refused.name_characters"),
+        ),
+        (
+            json!({ "slug": "globex", "name": "\u{3000}\u{2003}\t\u{A0}" }),
+            "name",
+            None,
+        ),
+        (
             json!({ "slug": "globex", "name": "Globex", "admin": "not an address" }),
             "admin",
             Some("tenants.refused.admin_address"),

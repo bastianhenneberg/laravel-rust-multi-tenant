@@ -6,8 +6,8 @@
 //! A tenant's process is started without it, and refuses to start when it sees it anyway, from its environment or the
 //! application's `.env`.
 
-use icu_properties::CodePointMapData;
-use icu_properties::props::GeneralCategory;
+use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory, NoncharacterCodePoint};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use laravel::config::Section;
 use laravel::config::database::{ConnectionConfig, Source};
 use laravel::console::{Console, command};
@@ -753,36 +753,71 @@ fn is_address(address: &str) -> bool {
         && domain_ok
 }
 
-/// Whether `name` is one line a reader sees as it is. None of its characters is of a Unicode category that isn't shown
-/// as text: a control (Cc), a format character (Cf), such as the bidi overrides and marks, the zero-width space, the
-/// byte order mark and the tag characters, which carry text no one sees, private use (Co), or the line and paragraph
-/// separators (Zl, Zp). The two joiners alone stay, between two characters that are shown: Persian and Indic words,
-/// and emoji such as a family or a flag, need them, and there they change how the characters join, nothing else.
+/// Whether `name` is one line a reader sees as it is. None of its characters is one that isn't shown as text: one of
+/// the Unicode categories control (Cc), format (Cf), private use (Co), surrogate (Cs), line and paragraph separator (Zl,
+/// Zp), a default ignorable code point, which a renderer shows as nothing, such as the Hangul fillers, the combining
+/// grapheme joiner and the variation selectors, or a noncharacter. The zero-width space, the byte order mark, the bidi
+/// controls and marks and the tag characters are among them.
+///
+/// Three uses stay, where the character only changes how the characters around it are shown. The two joiners stand
+/// between two characters that are shown: Persian and Indic words and emoji sequences such as a family need them. The
+/// text and emoji presentation selectors, U+FE0E and U+FE0F, follow a character that is shown, as in an emoji. Every
+/// other variation selector is refused, those of Japanese names too, as in the registered spelling of 葛城: the
+/// character without its variation is the same word.
+///
+/// The name comes trimmed of white space, and empty it is refused before: a name this takes holds a character that
+/// isn't white space.
 fn is_shown_as_it_is(name: &str) -> bool {
-    let shown = |c: char| {
-        !matches!(
-            CodePointMapData::<GeneralCategory>::new().get(c),
-            GeneralCategory::Control
-                | GeneralCategory::Format
-                | GeneralCategory::PrivateUse
-                | GeneralCategory::Surrogate
-                | GeneralCategory::LineSeparator
-                | GeneralCategory::ParagraphSeparator
-        )
-    };
-    let joins = |c: Option<&char>| c.is_some_and(|&c| shown(c) && !c.is_whitespace());
     let chars: Vec<char> = name.chars().collect();
+    let shown = |at: usize| {
+        chars
+            .get(at)
+            .is_some_and(|&c| !c.is_whitespace() && !is_formatting(c) && !is_hidden(c))
+    };
     chars.iter().enumerate().all(|(at, &c)| match c {
         ZERO_WIDTH_NON_JOINER | ZERO_WIDTH_JOINER => {
-            at.checked_sub(1).is_some_and(|before| joins(chars.get(before))) && joins(chars.get(at + 1))
+            let presented = at.checked_sub(1).is_some_and(|before| {
+                shown(before)
+                    || matches!(chars[before], TEXT_PRESENTATION | EMOJI_PRESENTATION)
+                        && before.checked_sub(1).is_some_and(shown)
+            });
+            presented && shown(at + 1)
         }
-        c => shown(c),
+        TEXT_PRESENTATION | EMOJI_PRESENTATION => at.checked_sub(1).is_some_and(shown),
+        c => !is_hidden(c),
     })
+}
+
+/// Whether `c` isn't shown as text, by its category or as a default ignorable code point or a noncharacter.
+fn is_hidden(c: char) -> bool {
+    matches!(
+        CodePointMapData::<GeneralCategory>::new().get(c),
+        GeneralCategory::Control
+            | GeneralCategory::Format
+            | GeneralCategory::PrivateUse
+            | GeneralCategory::Surrogate
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    ) || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+        || CodePointSetData::new::<NoncharacterCodePoint>().contains(c)
+}
+
+/// Whether `c` is one of the characters a name may hold only in their place: the joiners and the presentation
+/// selectors.
+fn is_formatting(c: char) -> bool {
+    matches!(
+        c,
+        ZERO_WIDTH_NON_JOINER | ZERO_WIDTH_JOINER | TEXT_PRESENTATION | EMOJI_PRESENTATION
+    )
 }
 
 /// The joiners, which keep two characters from joining, or join them, as Persian and Indic words and emoji need.
 const ZERO_WIDTH_NON_JOINER: char = '\u{200C}';
 const ZERO_WIDTH_JOINER: char = '\u{200D}';
+
+/// The selectors that show the character before them as text or as an emoji.
+const TEXT_PRESENTATION: char = '\u{FE0E}';
+const EMOJI_PRESENTATION: char = '\u{FE0F}';
 
 /// The name of the central database, which names the tenants' databases.
 fn central_database(settings: &Settings) -> laravel::Result<String> {
@@ -1279,6 +1314,9 @@ mod tests {
             "\u{915}\u{94D}\u{200D}\u{937}",
             "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} Familie",
             "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308} Pride",
+            "\u{2764}\u{FE0F} Herz \u{263A}\u{FE0E}",
+            "\u{2800}",
+            "\u{845B}\u{57CE}",
         ] {
             assert!(is_shown_as_it_is(name), "{name}");
         }
@@ -1301,6 +1339,25 @@ mod tests {
             "Acme\u{200C}",
             "Acme \u{200D}GmbH",
             "Ac\u{200C}\u{200D}me",
+            "\u{3164}",
+            "Acme\u{3164}GmbH",
+            "A\u{FFA0}b",
+            "\u{115F}Acme",
+            "A\u{1160}b",
+            "A\u{34F}b",
+            "A\u{180B}b",
+            "A\u{17B4}b",
+            "A\u{2065}b",
+            "Acme\u{E0080}",
+            "A\u{FE00}b",
+            "\u{845B}\u{E0100}\u{57CE}",
+            "Acme\u{E0100}\u{E0101}\u{E0102}",
+            "Acme\u{FFFF}",
+            "Acme\u{FDD0}",
+            "\u{FE0F}Acme",
+            "Acme \u{FE0F}",
+            "A\u{FE0F}\u{FE0F}",
+            "\u{2764}\u{FE0F}\u{FE0E}",
         ] {
             assert!(!is_shown_as_it_is(name), "{name:?}");
         }

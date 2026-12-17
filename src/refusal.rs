@@ -41,7 +41,7 @@ pub enum Refusal {
     /// The confirmation isn't the tenant's slug.
     Confirmation,
     /// The name holds a character that isn't shown as text: a control, a line break, a format character such as a
-    /// right-to-left override, or one for private use.
+    /// right-to-left override, one for private use, or one shown as nothing, such as a Hangul filler.
     NameCharacters,
 }
 
