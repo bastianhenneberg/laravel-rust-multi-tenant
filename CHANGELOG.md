@@ -24,6 +24,12 @@ All notable changes to this crate are documented here. The format follows
   note is undone when setting it fails; only a commit of the central database that fails after the setting was set
   leaves it without its note. The MCP tools already ran in the transaction of their call.
 
+### Fixed
+
+- The central connection's database and host are read from its URL decoded, as the driver reads them. With a name
+  like `my%5Fapp`, the tenants' databases were named after the encoded text, and the check that refuses a central
+  database open to every role asked about a database that doesn't exist, and so let it pass.
+
 ## 0.3.1 – 2026-12-17
 
 ### Fixed

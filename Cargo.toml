@@ -47,6 +47,9 @@ postgres-protocol = "0.6"
 # url (MIT/Apache-2.0, the servo project's WHATWG parser) comes with the framework through sqlx: a tenant's connection
 # is the central one's URL with the tenant's database, user and password, each percent-encoded as libpq reads it.
 url = "2"
+# percent-encoding (MIT/Apache-2.0, the rust-url project, in the build already through url and the framework's driver):
+# the central connection's database and host are read from its URL decoded, as the driver decodes them.
+percent-encoding = "2"
 # hickory-resolver (MIT/Apache-2.0, the successor of trust-dns, the maintained DNS resolver of the Rust ecosystem): a
 # customer's domain proves it is theirs with a TXT record, and neither the framework nor `tokio::net::lookup_host` asks
 # for TXT. Without its default features: no DNSSEC and no encrypted transports, only the system's name servers over

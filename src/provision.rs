@@ -836,7 +836,7 @@ fn server_of(source: &Source) -> Option<Server> {
     match source {
         Source::Url(url) => {
             let url = url::Url::parse(url).ok()?;
-            let mut host = url.host_str()?.to_ascii_lowercase();
+            let mut host = decoded(url.host_str()?).to_ascii_lowercase();
             let mut port = url.port().unwrap_or(5432);
             for (name, value) in url.query_pairs() {
                 match name.as_ref() {
@@ -849,7 +849,7 @@ fn server_of(source: &Source) -> Option<Server> {
             Some(Server {
                 host,
                 port,
-                database: url.path().trim_start_matches('/').to_owned(),
+                database: decoded(url.path().trim_start_matches('/')),
             })
         }
         Source::Postgres(options) => Some(Server {
@@ -862,6 +862,13 @@ fn server_of(source: &Source) -> Option<Server> {
         }),
         _ => None,
     }
+}
+
+/// A part of a URL with its `%xx` decoded, as the framework's driver reads it.
+fn decoded(part: &str) -> String {
+    percent_encoding::percent_decode_str(part)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 /// `name` as a quoted PostgreSQL identifier.
@@ -1167,6 +1174,20 @@ mod tests {
                 host: "db.example.com".to_owned(),
                 port: 5432,
                 database: "app".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn the_server_of_a_url_is_read_decoded_as_the_driver_reads_it() {
+        let url = Source::Url("postgres://u:p@DB%2Dmain.example.com/my%5Fapp%20db".to_owned());
+
+        assert_eq!(
+            server_of(&url),
+            Some(Server {
+                host: "db-main.example.com".to_owned(),
+                port: 5432,
+                database: "my_app db".to_owned()
             })
         );
     }

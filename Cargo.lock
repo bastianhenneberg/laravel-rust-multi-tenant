@@ -2304,6 +2304,7 @@ dependencies = [
  "laravel-rust-mcp-access",
  "laravel-rust-support",
  "laravel-rust-wayfinder",
+ "percent-encoding",
  "postgres-protocol",
  "rustix",
  "serde",
