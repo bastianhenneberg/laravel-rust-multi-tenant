@@ -297,7 +297,7 @@ impl TenantDomain {
     /// host came at the same moment; `500` when the central database can't be written.
     pub async fn make_primary(&self) -> laravel::Result<()> {
         let (id, tenant_id, host) = (self.id, self.tenant_id, self.host.clone());
-        let made = central({
+        let made = Box::pin(central({
             let host = host.clone();
             async move {
                 db::transaction(async |_| {
@@ -323,7 +323,7 @@ impl TenantDomain {
                 })
                 .await
             }
-        })
+        }))
         .await;
         match made {
             // The table allows one primary host per tenant; a lapse that hands it back to the subdomain at this moment
@@ -488,7 +488,7 @@ async fn check(
 /// When another tenant proved it first, this claim is dropped instead.
 async fn prove(domain: &TenantDomain, token: String) -> laravel::Result<Verification> {
     let (id, host) = (domain.id, domain.host.clone());
-    let proven = central({
+    let proven = Box::pin(central({
         let host = host.clone();
         async move {
             db::transaction(async |_| {
@@ -508,7 +508,7 @@ async fn prove(domain: &TenantDomain, token: String) -> laravel::Result<Verifica
             })
             .await
         }
-    })
+    }))
     .await;
     match proven {
         Ok(true) => Ok(Verification::Verified),
@@ -533,7 +533,7 @@ async fn prove(domain: &TenantDomain, token: String) -> laravel::Result<Verifica
 async fn miss(domain: &TenantDomain, lapse_after: Duration) -> laravel::Result<Verification> {
     let id = domain.id;
     let lapse_seconds = i64::try_from(lapse_after.as_secs()).unwrap_or(i64::MAX);
-    let due = central(async move {
+    let due = Box::pin(central(async move {
         db::transaction(async |_| {
             let proven = db::query!("SELECT verified_at IS NOT NULL FROM tenant_domains WHERE id = {id} FOR UPDATE")
                 .scalar::<bool>()
@@ -554,7 +554,7 @@ async fn miss(domain: &TenantDomain, lapse_after: Duration) -> laravel::Result<V
             Ok(due == Some(true))
         })
         .await
-    })
+    }))
     .await?;
     if !due {
         return Ok(Verification::Missing);
@@ -583,7 +583,7 @@ async fn miss(domain: &TenantDomain, lapse_after: Duration) -> laravel::Result<V
 /// when another check lapsed it first.
 async fn lapse(id: i64) -> laravel::Result<Option<bool>> {
     let subdomain = DomainKind::Subdomain.name();
-    central(async move {
+    Box::pin(central(async move {
         db::transaction(async |_| {
             let was_primary = db::query!(
                 "SELECT is_primary FROM tenant_domains WHERE id = {id} AND verified_at IS NOT NULL FOR UPDATE"
@@ -610,7 +610,7 @@ async fn lapse(id: i64) -> laravel::Result<Option<bool>> {
             Ok(Some(was_primary))
         })
         .await
-    })
+    }))
     .await
 }
 
@@ -673,11 +673,17 @@ fn resolver(nameservers: &[SocketAddr]) -> laravel::Result<TokioResolver> {
         .map_err(|error| laravel::Error::msg(format!("no DNS resolver: {error}")))
 }
 
-/// `name` as a request names the host: lowercase, a name outside ASCII in Punycode, without a trailing dot; or why it
-/// is no host name a customer's domain can have.
+/// `name` as tenants' hosts are kept: in lower case, without the one dot that may end a fully qualified name. A second
+/// dot stays, so that a name no host answers to is never taken for one that does.
+pub(crate) fn bare_host(name: &str) -> String {
+    let name = name.trim();
+    name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
+}
+
+/// `name` as a request names the host: lowercase, a name outside ASCII in Punycode, without the dot that may end it; or
+/// why it is no host name a customer's domain can have.
 pub(crate) fn host_name(name: &str) -> Result<String, Refusal> {
-    let name = name.trim().trim_end_matches('.');
-    let host = match url::Host::parse(name) {
+    let host = match url::Host::parse(&bare_host(name)) {
         Ok(url::Host::Domain(host)) => host,
         Ok(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => return Err(Refusal::HostAddress),
         Err(_) => return Err(Refusal::HostName),
@@ -731,6 +737,7 @@ mod tests {
         host_name("-kunde.de").unwrap_err();
         host_name("kun_de.de").unwrap_err();
         host_name("*.kunde.de").unwrap_err();
+        host_name("kunde.de..").unwrap_err();
         host_name(&format!("{}.de", "a".repeat(64))).unwrap_err();
         host_name(&format!("{}de", "abcdefghi.".repeat(26))).unwrap_err();
     }

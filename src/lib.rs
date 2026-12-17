@@ -1,12 +1,14 @@
 //! Tenants for Laravel for Rust applications: one PostgreSQL database per tenant, found by the host a request is made
 //! to.
 //!
-//! The application keeps its own database for what is about all tenants: the `tenants` and `tenant_domains` tables,
-//! and its own pages under its own hosts. Each tenant has a database of its own on the same server, with a role that
-//! no other tenant shares and that opens no other tenant's database. A request to one of a tenant's verified hosts runs as that tenant: every query,
-//! the session, the cache and the queue go to its database, without a `tenant_id` column anywhere.
+//! The application keeps its own database for what is about all tenants: the `tenants` and `tenant_domains` tables, and
+//! its own pages under its own hosts. Each tenant has a database of its own on the same server, with a role that no
+//! other tenant shares and that opens no other tenant's database. A request to one of a tenant's verified hosts runs as
+//! that tenant: every query, the session, the cache and the queue go to its database, without a `tenant_id` column
+//! anywhere.
 //!
-//! ```ignore
+//! ```no_run
+//! # use laravel::Application;
 //! use laravel_rust_multi_tenant::TenancyServiceProvider;
 //!
 //! Application::configure().with_providers(|providers| {
@@ -117,7 +119,8 @@ impl TenancyServiceProvider {
     }
 
     /// The domain new tenants get their subdomain under, such as `example.com` for `acme.example.com`, instead of the
-    /// host in `APP_URL`.
+    /// host in `APP_URL`. As a request's host, it has no port and no dot at its end: with one, the application doesn't
+    /// boot.
     #[must_use]
     pub fn subdomains_of(mut self, domain: impl Into<String>) -> Self {
         self.subdomains_of = Some(domain.into().to_ascii_lowercase());
@@ -222,7 +225,7 @@ impl TenancyServiceProvider {
     }
 
     /// The first thing that would let tenants share data or keep them from being reached.
-    fn fault(settings: &Settings, app: &Registrar) -> Option<String> {
+    fn fault(&self, settings: &Settings, app: &Registrar) -> Option<String> {
         let Some(base) = &settings.base else {
             return Some(format!(
                 "the default connection `{}` isn't configured",
@@ -242,6 +245,21 @@ impl TenancyServiceProvider {
         {
             return Some(format!(
                 "the central host `{host}` has a port or a trailing dot, which a request's host never has"
+            ));
+        }
+        if let Some(domain) = settings
+            .subdomain_base
+            .as_ref()
+            .filter(|domain| has_port(domain) || domain.ends_with('.'))
+        {
+            let named_in = if self.subdomains_of.is_some() {
+                "`subdomains_of`"
+            } else {
+                "`APP_URL`"
+            };
+            return Some(format!(
+                "the domain of tenants' subdomains `{domain}`, from {named_in}, has a port or a trailing dot, which a \
+                 request's host never has"
             ));
         }
         if settings.central_hosts.is_empty() {
@@ -276,7 +294,7 @@ impl ServiceProvider for TenancyServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         let settings = self.settings(app);
-        if let Some(fault) = Self::fault(&settings, app) {
+        if let Some(fault) = self.fault(&settings, app) {
             let _ = self.fault.set(fault);
         }
         // A stand-in, see `framework_gaps::tenant_processes`: a tenant's process has neither the central tables nor the
@@ -318,15 +336,19 @@ impl ServiceProvider for TenancyServiceProvider {
 
 /// The console's routes, answered as JSON, and with the `ui` feature as pages to a browser.
 ///
-/// `/tenants` (the list), `/tenants/create`, `/tenants/{tenant}` and what changes a tenant below it. Mount them among the
-/// application's web routes under the prefix it chooses. Who may use them, the application answers through
+/// `/tenants` (the list), `/tenants/create`, `/tenants/{tenant}` and what changes a tenant below it. Mount them among
+/// the application's web routes under the prefix it chooses. Who may use them, the application answers through
 /// [`TenantOperator::may_operate_tenants`]; to anyone else, at a tenant's host and in a tenant's process they answer
 /// `404`.
 ///
-/// ```ignore
+/// ```no_run
+/// # mod user { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/doctests/operator.rs")); }
+/// # use user::User;
+/// # laravel::Application::configure().with_routing(|routing, _| {
 /// routing.web(|route| {
 ///     route.prefix("/super-admin").group(laravel_rust_multi_tenant::routes::<User>);
 /// });
+/// # });
 /// ```
 pub fn routes<U: TenantOperator>(route: &mut Router) {
     route

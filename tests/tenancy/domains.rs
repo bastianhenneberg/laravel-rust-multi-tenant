@@ -117,6 +117,7 @@ async fn what_no_customers_domain_can_be_is_refused(app: Application) {
         "localhost",
         "a_b.example",
         "shop.example:443",
+        "shop.example..",
     ] {
         let refused = acme.add_domain(name).await.unwrap_err();
         assert_eq!(refused.status().as_u16(), 422, "{name}");

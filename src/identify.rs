@@ -9,7 +9,7 @@ use laravel::axum::extract::ConnectInfo;
 use laravel::http::{Method, Middleware, Next, Redirect, Request, Response};
 
 use crate::connection::register;
-use crate::domains::host_name;
+use crate::domains::{bare_host, host_name};
 use crate::scope::{central, serve};
 use crate::settings::Settings;
 use crate::{Tenant, TenantDomain, TenantStatus};
@@ -35,7 +35,7 @@ impl Middleware for IdentifyTenant {
         if is_tls_ask(&request) {
             return tls_ask(&request, &settings).await;
         }
-        let host = bare(&request.host());
+        let host = bare_host(&request.host());
         if settings.is_central(&host) {
             return Ok(next.run(request).await);
         }
@@ -64,11 +64,6 @@ impl Middleware for IdentifyTenant {
         let connection = register(&tenant, &settings)?;
         Ok(serve(&tenant, connection, next.run(request)).await)
     }
-}
-
-/// `host` as tenants' hosts are kept: in lower case, without the one dot that may end a fully qualified name.
-fn bare(host: &str) -> String {
-    host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase()
 }
 
 /// Whether the request is the web server's own question: made to [`TLS_ASK`] at a loopback address, from a loopback
@@ -119,7 +114,7 @@ async fn tls_ask(request: &Request, settings: &Settings) -> laravel::Result<Resp
         })
         .unwrap_or_default();
     // An application's own host may be a name no customer's domain may be, such as `localhost`.
-    if settings.is_central(&asked.trim().trim_end_matches('.').to_ascii_lowercase()) {
+    if settings.is_central(&bare_host(&asked)) {
         return Ok(Response::new(()));
     }
     let asks = laravel::resolve::<TlsAsks>().await?;

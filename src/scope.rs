@@ -43,11 +43,16 @@ impl From<&Tenant> for CurrentTenant {
 /// value of a feature flag or of `laravel::once`, it neither sees nor changes, and no account is signed in inside it.
 /// The language the caller chose stays.
 ///
-/// ```ignore
+/// ```no_run
+/// # use laravel::db;
+/// # use laravel_rust_multi_tenant::{self as tenancy, Tenant};
+/// # async fn example(tenant: Tenant) -> laravel::Result<()> {
 /// let count = tenancy::run(&tenant, async {
 ///     db::query!("SELECT COUNT(*) FROM users").scalar::<i64>().await
 /// })
 /// .await??;
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// # Errors

@@ -3,6 +3,41 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.3.0 – 2026-12-17
+
+### Upgrading
+
+- Requires laravel-rust 0.4 and, with `ui`, laravel-rust-wayfinder 0.4; with `mcp`, laravel-rust-mcp-access 0.11,
+  together with every other package of the application that runs on it, in its version for laravel-rust 0.4.
+  laravel-rust 0.4 closes several request and WebSocket memory amplification paths. Your code changes only where
+  laravel-rust's own upgrade guide says so.
+- A domain ending in two dots is refused when added, instead of being saved without them; see "Changed". Domains
+  saved before keep answering: no customer's domain was ever saved with a dot at its end.
+- An application doesn't boot when the domain in `subdomains_of`, or without it the host in `APP_URL`, ends with a
+  dot; drop the dot. A tenant made under it kept a subdomain with the dot, which no request reaches: drop the dot from
+  its `host` in `tenant_domains` too.
+
+### Changed
+
+- A host name ending in two dots or more, such as `shop.example.com..`, is no longer read as `shop.example.com`
+  anywhere: adding it as a tenant's domain is refused as no host name (`tenants.refused.host_name`), and
+  `TenantDomain::find_by_host` and `Tenant::domain` find nothing for it. One dot at the end is dropped as before.
+- The domain of tenants' subdomains, from `subdomains_of` or else from `APP_URL`, stops the boot when it has a port or
+  a dot at its end, as a central host already did, and the message names where it comes from. Before, a tenant made
+  under it got a host such as `acme.example.com.`, which no request reaches.
+
+### Fixed
+
+- The web server gets no certificate for a host ending in two dots, such as `acme.example.com..`, at `tls-ask`, as no
+  request to that host is answered either: both read a host with one rule, which drops only the dot that ends a fully
+  qualified name. Before, `tls-ask` dropped every dot at the end and said yes to a host whose requests answer `404`.
+
+### Documentation
+
+- The examples of the crate's documentation compile as doctests instead of being `ignore`d: the provider, `routes`,
+  `run`, `TenantOperator` and `mcp::TenantHolder`, each with the user model the README's examples share.
+- The stand-ins under `src/framework_gaps/` name laravel-rust 0.4, which still offers none of the eight wishes.
+
 ## 0.2.1 – 2026-12-16
 
 ### Fixed

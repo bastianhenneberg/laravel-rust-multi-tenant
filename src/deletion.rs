@@ -36,8 +36,8 @@ const DUMP_ENVIRONMENT: [&str; 5] = ["PATH", "HOME", "LANG", "LC_ALL", "LC_MESSA
 ///
 /// # Errors
 ///
-/// `404` when no tenant has the slug; `422` when the confirmation isn't the slug, or the tenant isn't suspended or being
-/// deleted; `500` when the dump or a drop fails, or the provisioning connection can't be used.
+/// `404` when no tenant has the slug; `422` when the confirmation isn't the slug, or the tenant isn't suspended or
+/// being deleted; `500` when the dump or a drop fails, or the provisioning connection can't be used.
 pub async fn delete(slug: &str, confirmation: &str) -> laravel::Result<()> {
     let tenant = by_slug(slug).await?;
     mark_deleting(&tenant, confirmation).await?;

@@ -20,7 +20,7 @@ providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"])
 
 ## Voraussetzungen
 
-- Laravel for Rust 0.3 mit PostgreSQL. `DATABASE_URL` nennt die zentrale Datenbank, als URL mit dem Schema `postgres`.
+- Laravel for Rust 0.4 mit PostgreSQL. `DATABASE_URL` nennt die zentrale Datenbank, als URL mit dem Schema `postgres`.
 - Sitzung, Standard-Cache, Standard-Queue (oder `sync`), Feature-Speicher und Standard-Workflow-Speicher auf der Datenbank, keiner auf einer eigenen Verbindung; `SESSION_DOMAIN` nicht gesetzt; Broadcasting `log` oder aus.
 - Zum Anlegen von Mandanten eine Rolle, die Datenbanken und Rollen anlegen darf, kein Superuser (siehe 4.).
 
@@ -259,7 +259,7 @@ routing.web(|route| {
 
 `routes` hängt `/tenants` ein und darunter, was einen Mandanten ändert. Am Host eines Mandanten und im Prozess eines Mandanten antworten sie `404`, bevor irgendetwas anderes läuft, auch die Anmeldung; wem `may_operate_tenants` nein sagt, ebenfalls `404`, bevor seine Eingabe gelesen wird. Ein Client, der JSON verlangt, bekommt JSON. Mit dem Feature `ui` bekommt ein Browser die Seiten, gebaut aus den shadcn/ui-Komponenten der Anwendung, die `laravel multi-tenant:ui` nach `resources/js` schreibt (`assert_ui_current` in einem Test der Anwendung hält sie aktuell), und nach jeder Änderung einen Toast in `flash.toast`, dessen Text ein Schlüssel des Wortlauts des Pakets ist, Deutsch und Englisch. Anlegen und Löschen laufen auf dem Worker aus 6.; die Seiten verfolgen ihn, bis er fertig ist, und zeigen den Grund, wenn er scheiterte.
 
-Mit dem Feature `mcp` übergibt `mcp::tools::<Holder>(area)` dieselben Aktionen als Werkzeuge an laravel-rust-mcp-access (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`, `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`), über dieselben Funktionen, für dieselben Menschen (`mcp::TenantHolder`): Jedes fragt `may_operate_tenants`, bevor es seine Argumente liest, und im Bereich eines Mandanten sind die Werkzeuge abgeschaltet. Es braucht laravel-rust-mcp-access 0.10, das einen schreibenden Aufruf erneut ausführt, wenn die Datenbank ihn wegen eines Konflikts mit einem anderen beendet: Was ein Werkzeug tut, wird in der Transaktion des Aufrufs in die zentrale Datenbank geschrieben, ein erneuter Aufruf tut also nichts doppelt, und `tenant_setting_change`, das in die Datenbank des Mandanten schreibt, setzt denselben Wert noch einmal.
+Mit dem Feature `mcp` übergibt `mcp::tools::<Holder>(area)` dieselben Aktionen als Werkzeuge an laravel-rust-mcp-access (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`, `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`), über dieselben Funktionen, für dieselben Menschen (`mcp::TenantHolder`): Jedes fragt `may_operate_tenants`, bevor es seine Argumente liest, und im Bereich eines Mandanten sind die Werkzeuge abgeschaltet. Es läuft auf laravel-rust-mcp-access 0.11, das einen schreibenden Aufruf erneut ausführt, wenn die Datenbank ihn wegen eines Konflikts mit einem anderen beendet: Was ein Werkzeug tut, wird in der Transaktion des Aufrufs in die zentrale Datenbank geschrieben, ein erneuter Aufruf tut also nichts doppelt, und `tenant_setting_change`, das in die Datenbank des Mandanten schreibt, setzt denselben Wert noch einmal.
 
 ## Kein Schalter zur Laufzeit
 
@@ -301,7 +301,7 @@ Die Datenbank eines Mandanten bekommt die Migrationen der Anwendung, nicht die z
 
 ## Lücken im Framework
 
-Manches, was Mandanten brauchen, bietet Laravel for Rust 0.3 noch nicht. Das Paket überbrückt jede Lücke in einer Datei unter `src/framework_gaps/`, die sagt, was sie ersetzt, sobald das Framework es kann:
+Manches, was Mandanten brauchen, bietet Laravel for Rust 0.4 noch nicht. Das Paket überbrückt jede Lücke in einer Datei unter `src/framework_gaps/`, die sagt, was sie ersetzt, sobald das Framework es kann:
 
 | Lücke | Überbrückung heute |
 | --- | --- |

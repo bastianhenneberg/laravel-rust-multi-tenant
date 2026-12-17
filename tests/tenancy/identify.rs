@@ -195,6 +195,18 @@ async fn the_web_server_may_get_certificates_only_for_hosts_that_answer(app: App
     assert_eq!(common::tls_asked(&app, "").await, 404);
 }
 
+#[laravel::test(app = common::create)]
+async fn the_web_server_gets_no_certificate_for_a_host_with_two_dots_at_the_end_which_no_one_answers(app: Application) {
+    common::tenant_row("acme", TenantStatus::Active).await;
+
+    let answered = app.get("/api/whoami").header("host", "acme.central.test..").await;
+
+    answered.assert_status(404);
+    assert_eq!(common::tls_asked(&app, "acme.central.test..").await, 404);
+    assert_eq!(common::tls_asked(&app, &format!("{CENTRAL}..")).await, 404);
+    assert_eq!(common::tls_asked(&app, "acme.central.test.").await, 200);
+}
+
 #[laravel::test(app = common::behind_web_server)]
 async fn only_the_web_server_itself_may_ask(app: Application) {
     common::tenant_row("acme", TenantStatus::Active).await;

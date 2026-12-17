@@ -1,6 +1,6 @@
 [package]
 name = "laravel-rust-multi-tenant"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Tenants for Laravel for Rust applications: one PostgreSQL database per tenant, found by the host a request is made to."
@@ -34,10 +34,10 @@ ignored-paths = ["database/migrations/*.rs", "tests/migrations/*.rs", "docs/doct
 ignored = ["laravel-rust-localization"]
 
 [dependencies]
-laravel-rust = { version = "0.3.0", default-features = false, features = ["database"] }
+laravel-rust = { version = "0.4.0", default-features = false, features = ["database"] }
 # The framework's core (MIT, laravel-rust's own crate, of the version it pins): its `Internals` give a tenant's work a
-# context of its own, which laravel-rust 0.3 doesn't export yet (framework_gaps/own_context.rs).
-laravel_core = { package = "laravel-rust-core", version = "0.3.0", default-features = false }
+# context of its own, which laravel-rust 0.4 doesn't export yet (framework_gaps/own_context.rs).
+laravel_core = { package = "laravel-rust-core", version = "0.4.0", default-features = false }
 # serde (MIT/Apache-2.0) comes with the framework: a tenant's status is stored by its name, the current tenant kept in
 # the request's context.
 serde = { version = "1", features = ["derive"] }
@@ -64,13 +64,13 @@ serde_json = { version = "1", optional = true }
 ts-rs = { version = "12", optional = true }
 # The props of the pages as typed structs (MIT, ours, the companion of the framework's Inertia): `wayfinder:generate`
 # writes their TypeScript into the application. Only with the `ui` feature.
-laravel-rust-wayfinder = { version = "0.3.5", optional = true }
+laravel-rust-wayfinder = { version = "0.4.0", optional = true }
 # What the Laravel for Rust packages share (MIT, laravel-rust-support, with no dependency the framework doesn't bring):
 # `laravel multi-tenant:ui` and `assert_ui_current`, as every package with pages. Only with the `ui` feature.
 laravel-rust-support = { version = "0.1.2", optional = true }
 # The sibling package for MCP (MIT): tokens, areas and the protocol, which the console's tools plug into rather than
 # speaking MCP themselves. Only with the `mcp` feature.
-laravel-rust-mcp-access = { version = "0.10.0", optional = true }
+laravel-rust-mcp-access = { version = "0.11.0", optional = true }
 
 [features]
 # The console's pages, which `laravel multi-tenant:ui` writes into the application.
@@ -91,16 +91,16 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 # The test routes answer JSON, as the framework does.
 serde_json = "1"
 # The tokens the tests of the MCP tools sign in with, as an application issues them.
-laravel-rust-api-tokens = "0.6"
+laravel-rust-api-tokens = "0.7"
 # The runtime with its paused clock, for the unit test of how long a question in a flood waits.
 tokio = { version = "1", features = ["macros", "rt", "sync", "test-util", "time"] }
 # A folder of each test's own for the files its processes leave, which goes with the test.
 tempfile = "3"
 # The README's error pages in the visitor's language, compiled as the doctest of its example; without its Inertia and
 # templates, so the tests without the `ui` feature still build the framework without them.
-laravel-rust-localization = { version = "0.6", default-features = false }
+laravel-rust-localization = { version = "0.7", default-features = false }
 # With `redis`, so the tests see a Redis store refused.
-laravel-rust = { version = "0.3.0", default-features = false, features = ["database", "database-postgres", "redis"] }
+laravel-rust = { version = "0.4.0", default-features = false, features = ["database", "database-postgres", "redis"] }
 # Lint set of the Pragmatic Rust Guidelines (M-STATIC-VERIFICATION), plus the rules of AGENTS.md.
 [lints.rust]
 unsafe_code = "forbid"

@@ -22,7 +22,35 @@ use crate::{Tenant, TenantStatus};
 
 /// A holder of MCP tokens who may be someone the console asks: the application's user behind a token.
 ///
-/// ```ignore
+/// ```no_run
+/// # mod user { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/doctests/operator.rs")); }
+/// # use user::User;
+/// # #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Area { Admin }
+/// # impl laravel_rust_mcp_access::McpArea for Area {
+/// #     const ALL: &'static [Self] = &[Area::Admin];
+/// #     fn ability(self) -> laravel_rust_api_tokens::Ability {
+/// #         laravel_rust_api_tokens::Ability::new("admin", "Administration")
+/// #     }
+/// # }
+/// # pub enum Actor { Person(User), Service(i64) }
+/// # impl Actor {
+/// #     fn user(&self) -> Option<&User> { if let Actor::Person(user) = self { Some(user) } else { None } }
+/// # }
+/// # impl laravel_rust_api_tokens::HasApiTokens for Actor {
+/// #     type Key = i64;
+/// #     async fn find_token_holder(_: &str, _: i64) -> laravel::Result<Option<Self>> { Ok(None) }
+/// #     fn token_holder_id(&self) -> i64 { match self { Actor::Person(user) => user.id, Actor::Service(id) => *id } }
+/// #     async fn may_use_tokens(&self) -> laravel::Result<bool> { Ok(true) }
+/// #     async fn may_grant(&self, _: &laravel_rust_api_tokens::Ability) -> laravel::Result<bool> { Ok(true) }
+/// # }
+/// # impl laravel_rust_mcp_access::McpHolder for Actor {
+/// #     type Area = Area;
+/// #     fn holder_name(&self) -> String { String::new() }
+/// #     async fn may_use_mcp(&self) -> laravel::Result<bool> { Ok(true) }
+/// #     async fn may_reach(&self, _: Area, _: laravel_rust_mcp_access::Reach<'_>) -> laravel::Result<bool> {
+/// #         Ok(true)
+/// #     }
+/// # }
 /// use laravel_rust_multi_tenant::mcp::TenantHolder;
 ///
 /// impl TenantHolder for Actor {
@@ -32,6 +60,7 @@ use crate::{Tenant, TenantStatus};
 ///         self.user()
 ///     }
 /// }
+/// # fn main() {}
 /// ```
 pub trait TenantHolder: McpHolder {
     /// The application's user, whom the console asks whether they look after the tenants.

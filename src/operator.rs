@@ -9,7 +9,14 @@ use crate::{Tenant, current};
 /// The application's user, whom the console asks whether they look after the tenants, and who is named for what they
 /// change.
 ///
-/// ```ignore
+/// ```no_run
+/// # mod user { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/doctests/user.rs")); }
+/// # use user::User;
+/// # mod audit {
+/// #     pub async fn note(_: &str, _: i64, _: &str, _: Option<String>, _: Option<String>) -> laravel::Result<()> {
+/// #         Ok(())
+/// #     }
+/// # }
 /// use laravel_rust_multi_tenant::{TenantChange, TenantOperator};
 ///
 /// impl TenantOperator for User {
@@ -18,12 +25,11 @@ use crate::{Tenant, current};
 ///     }
 ///
 ///     async fn noted(&self, change: TenantChange) -> laravel::Result<()> {
-///         audit(Action::new(change.action.name()))
-///             .on(Subject::named("tenant", change.tenant_id.to_string()).labeled(change.name.clone()))
-///             .changed(change.field, change.old, change.new)
-///             .await
+///         // The application's audit log, such as laravel-rust-audit's.
+///         audit::note(change.action.name(), change.tenant_id, &change.field, change.old, change.new).await
 ///     }
 /// }
+/// # fn main() {}
 /// ```
 pub trait TenantOperator: Authenticatable<Id = i64> + Send + Sync + 'static {
     /// Whether they look after the tenants. Asked first on every page and tool, so that losing it takes effect at
