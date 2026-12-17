@@ -2297,6 +2297,7 @@ name = "laravel-rust-multi-tenant"
 version = "0.3.1"
 dependencies = [
  "hickory-resolver",
+ "icu_properties",
  "laravel-rust",
  "laravel-rust-api-tokens",
  "laravel-rust-core",

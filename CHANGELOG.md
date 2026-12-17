@@ -17,10 +17,13 @@ All notable changes to this crate are documented here. The format follows
   reads such a request as made to `localhost`, so with `localhost` among the application's own hosts it was served as
   one of them. A request to `localhost` itself is served as before, and so are the requests a server makes to the
   application's own port, such as `/up` and the web server's `tls-ask` at `127.0.0.1`.
-- A new tenant's name is refused when it holds a control character (a tab and a line break included) or one of the
-  bidi embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069), which show a name as another: the
-  form and the tool `tenant_create` answer with the field `name` and `tenants.refused.name_characters`, and
-  `create_queued` with `422`. The direction marks and the joiners stay allowed. Tenants made before keep their names.
+- A new tenant's name is refused when it holds a character of a Unicode category that isn't shown as text: a control
+  (Cc, a tab and a line break included), a format character (Cf: the bidi embeddings, overrides, isolates and marks,
+  the zero-width space, the byte order mark, the tag characters), one for private use (Co), or a line or paragraph
+  separator (Zl, Zp). The form and the tool `tenant_create` answer with the field `name` and
+  `tenants.refused.name_characters`, and `create_queued` with `422`. Only the two joiners, U+200C and U+200D, stay
+  allowed, between two characters that are shown, as Persian and Indic words and emoji sequences such as a family need
+  them; an emoji flag of a region, which is made of tag characters, is refused. Tenants made before keep their names.
   `Refusal` has the new variant `NameCharacters`. Run `laravel multi-tenant:ui` for the new key's words, in English
   and German; `assert_ui_current` fails until then.
 - A central database whose name in `DATABASE_URL` is percent-encoded (`my%5Fapp`) now names a new tenant's database
@@ -39,8 +42,14 @@ All notable changes to this crate are documented here. The format follows
 - A request that names no valid host is no longer served as one to `localhost`, which may be one of the application's
   own hosts; see "Upgrading". A name looked up among the hosts that is no customer's domain, such as an address, is
   looked up as hosts are kept, without the dot that may end it.
-- A tenant's name holds no control character and no character that turns the direction of its text, which a mail or a
-  page would show as another name; a NUL in it answered `500`. See "Upgrading".
+- A tenant's name holds only characters that are shown as text: none that turns the direction of its text, which a
+  mail or a page would show as another name, none that breaks it into lines, and no tag characters, which carry text a
+  reader doesn't see and a program reading the name does; a NUL in it answered `500`. See "Upgrading".
+
+### Added
+
+- Dependency `icu_properties` 2.4 (Unicode-3.0, ICU4X of the Unicode Consortium), already in the build through
+  `hickory-resolver`: the rule for a tenant's name goes by the Unicode category of its characters.
 
 ### Fixed
 

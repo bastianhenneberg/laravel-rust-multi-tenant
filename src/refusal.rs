@@ -40,7 +40,8 @@ pub enum Refusal {
     HostClaimed,
     /// The confirmation isn't the tenant's slug.
     Confirmation,
-    /// The name holds a control character, or one that shows it as another, such as a right-to-left override.
+    /// The name holds a character that isn't shown as text: a control, a line break, a format character such as a
+    /// right-to-left override, or one for private use.
     NameCharacters,
 }
 
@@ -112,7 +113,9 @@ impl Refusal {
             ),
             Self::NameLength => "a tenant needs a name of 1 to 255 characters".to_owned(),
             Self::NameCharacters => {
-                "a tenant's name can't hold control characters or ones that turn the direction of its text".to_owned()
+                "a tenant's name can't hold characters that aren't shown as text, such as controls, line breaks or ones \
+                 that turn the direction of the text"
+                    .to_owned()
             }
             Self::AdminAddress => format!("`{value}` isn't an email address for the first administrator"),
             Self::HostName => format!("`{value}` is no host name, as in `shop.example.com`"),

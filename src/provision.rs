@@ -6,6 +6,8 @@
 //! A tenant's process is started without it, and refuses to start when it sees it anyway, from its environment or the
 //! application's `.env`.
 
+use icu_properties::CodePointMapData;
+use icu_properties::props::GeneralCategory;
 use laravel::config::Section;
 use laravel::config::database::{ConnectionConfig, Source};
 use laravel::console::{Console, command};
@@ -697,14 +699,36 @@ fn is_address(address: &str) -> bool {
         && domain_ok
 }
 
-/// Whether `name` is one line a reader sees as it is: no control character, and none of the bidi embeddings, overrides
-/// and isolates that show a name as another. The direction marks and the joiners stay, as Arabic and Hebrew names
-/// and some scripts' words need them.
+/// Whether `name` is one line a reader sees as it is. None of its characters is of a Unicode category that isn't shown
+/// as text: a control (Cc), a format character (Cf), such as the bidi overrides and marks, the zero-width space, the
+/// byte order mark and the tag characters, which carry text no one sees, private use (Co), or the line and paragraph
+/// separators (Zl, Zp). The two joiners alone stay, between two characters that are shown: Persian and Indic words,
+/// and emoji such as a family or a flag, need them, and there they change how the characters join, nothing else.
 fn is_shown_as_it_is(name: &str) -> bool {
-    !name
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+    let shown = |c: char| {
+        !matches!(
+            CodePointMapData::<GeneralCategory>::new().get(c),
+            GeneralCategory::Control
+                | GeneralCategory::Format
+                | GeneralCategory::PrivateUse
+                | GeneralCategory::Surrogate
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+        )
+    };
+    let joins = |c: Option<&char>| c.is_some_and(|&c| shown(c) && !c.is_whitespace());
+    let chars: Vec<char> = name.chars().collect();
+    chars.iter().enumerate().all(|(at, &c)| match c {
+        ZERO_WIDTH_NON_JOINER | ZERO_WIDTH_JOINER => {
+            at.checked_sub(1).is_some_and(|before| joins(chars.get(before))) && joins(chars.get(at + 1))
+        }
+        c => shown(c),
+    })
 }
+
+/// The joiners, which keep two characters from joining, or join them, as Persian and Indic words and emoji need.
+const ZERO_WIDTH_NON_JOINER: char = '\u{200C}';
+const ZERO_WIDTH_JOINER: char = '\u{200D}';
 
 /// The name of the central database, which names the tenants' databases.
 fn central_database(settings: &Settings) -> laravel::Result<String> {
@@ -1191,11 +1215,15 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_shown_as_it_is_without_controls_and_direction_overrides() {
+    fn a_name_is_shown_as_it_is_without_characters_that_arent_shown_as_text() {
         for name in [
             "Acme GmbH",
-            "\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{200F}Ltd",
+            "Caf\u{E9} Cafe\u{301}",
+            "\u{5E9}\u{5DC}\u{5D5}\u{5DD} Ltd",
             "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{647}\u{645}",
+            "\u{915}\u{94D}\u{200D}\u{937}",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} Familie",
+            "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308} Pride",
         ] {
             assert!(is_shown_as_it_is(name), "{name}");
         }
@@ -1203,9 +1231,21 @@ mod tests {
             "A\u{0}cme",
             "Acme\tGmbH",
             "Ac\nme",
+            "Acme\u{85}x",
+            "Acme\u{2028}GmbH",
+            "Acme\u{2029}x",
+            "Acme\u{200B}",
+            "\u{FEFF}Acme",
+            "A\u{61C}b",
+            "A\u{200E}b",
+            "Acme\u{E0041}",
             "Acme\u{202E}HbmG",
             "Acme\u{2066}x\u{2069}",
-            "\u{202A}Acme",
+            "Acme\u{E000}",
+            "\u{200D}Acme",
+            "Acme\u{200C}",
+            "Acme \u{200D}GmbH",
+            "Ac\u{200C}\u{200D}me",
         ] {
             assert!(!is_shown_as_it_is(name), "{name:?}");
         }
