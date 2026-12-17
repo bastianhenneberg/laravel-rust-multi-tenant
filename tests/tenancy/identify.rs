@@ -53,7 +53,15 @@ fn with_localhost_as_its_own() -> Application {
 
 #[laravel::test(app = with_localhost_as_its_own)]
 async fn a_request_that_names_no_host_is_for_none_of_the_applications_own_even_when_localhost_is_one(app: Application) {
-    for host in ["", "evil example.test", "x:abc", "[central.test]"] {
+    for host in [
+        "",
+        "evil example.test",
+        "x:abc",
+        "[central.test]",
+        "localhost:abc",
+        "localhost:",
+        "localhost:@evil.test",
+    ] {
         app.get("/api/whoami").header("host", host).await.assert_status(404);
     }
 

@@ -87,8 +87,18 @@ fn named_host(request: &Request) -> Option<String> {
     ]
     .into_iter()
     .flatten()
-    .any(|authority| bare_host(authority.split(':').next().unwrap_or_default()) == LOCALHOST);
+    .any(|authority| {
+        authority
+            .trim()
+            .parse::<Authority>()
+            .is_ok_and(|authority| bare_host(authority.host()) == LOCALHOST && has_valid_port(&authority))
+    });
     named.then_some(host)
+}
+
+/// Whether `authority` has no port or a port the framework takes; `http` keeps `localhost:abc` as an authority.
+fn has_valid_port(authority: &Authority) -> bool {
+    authority.port_u16().is_some() || authority.as_str() == authority.host()
 }
 
 /// The host the framework reads when a request names none it takes.
