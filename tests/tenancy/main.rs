@@ -6,6 +6,7 @@ mod common;
 mod console;
 #[cfg(feature = "mcp")]
 mod console_mcp;
+mod console_noted;
 mod deletion;
 mod dns;
 mod domains;

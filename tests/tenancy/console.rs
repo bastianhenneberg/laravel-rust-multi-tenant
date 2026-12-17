@@ -61,6 +61,7 @@ impl TenantOperator for User {
 
     async fn noted(&self, change: TenantChange) -> laravel::Result<()> {
         end_for_a_conflict_if_asked().await?;
+        fail_if_notes_are_refused().await?;
         db::table("noted_changes")
             .insert(values! {
                 action: change.action.name(),
@@ -191,6 +192,18 @@ async fn end_for_a_conflict_if_asked() -> laravel::Result<()> {
     Ok(())
 }
 
+/// Has every change noted from now on fail, as an application's log that can't be written.
+pub async fn refuse_notes() {
+    db::query!("CREATE TABLE refused_notes ()").unprepared().await.unwrap();
+}
+
+async fn fail_if_notes_are_refused() -> laravel::Result<()> {
+    let refused = db::query!("SELECT to_regclass('refused_notes') IS NOT NULL")
+        .scalar::<bool>()
+        .await?;
+    laravel::abort_if(refused == Some(true), 500)
+}
+
 /// What the console told the application, oldest first: action, field, old, new.
 pub async fn noted() -> Vec<(String, String, Option<String>, Option<String>)> {
     db::table("noted_changes")
@@ -219,7 +232,7 @@ pub async fn custom_domain(tenant: &Tenant, host: &str, verified: bool) -> Tenan
     .unwrap()
 }
 
-fn json_client(request: laravel::testing::TestRequest) -> laravel::testing::TestRequest {
+pub fn json_client(request: laravel::testing::TestRequest) -> laravel::testing::TestRequest {
     request.header("accept", "application/json")
 }
 

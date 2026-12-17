@@ -60,6 +60,17 @@ pub trait TenantOperator: Authenticatable<Id = i64> + Send + Sync + 'static {
 
     /// Notes a change they made, such as in the application's audit log, once it is made or, for making and deleting a
     /// tenant, queued.
+    ///
+    /// It runs in the transaction on the central connection that makes the change: what it writes there is kept or
+    /// undone with the change, and an error undoes the change, which the caller sees as that error. A setting lives in
+    /// the tenant's database, which that transaction doesn't reach: it is noted first, and the note is undone when
+    /// setting it fails. Only when the central database fails to commit after the setting was set does the setting
+    /// stay without its note.
+    ///
+    /// The transaction holds the tenant's rows while it runs, so it stays short: no mail, no HTTP call. Work that has
+    /// to follow the change goes into a job or `db::after_commit`, which wait for the commit. Its own `db::transaction`
+    /// is a savepoint in this one; a write through `outside_transaction()` would be kept even when the change is
+    /// undone.
     fn noted(&self, change: TenantChange) -> impl Future<Output = laravel::Result<()>> + Send;
 
     /// The settings of the tenant the console shows, read in the tenant's scope, such as its modules and its theme;

@@ -196,19 +196,24 @@ impl Tenant {
         }
         let token = laravel::str::random(32);
         let tenant_id = self.id;
-        let added = central({
+        // In a transaction of its own, a savepoint inside the caller's: a claim refused by the table leaves the
+        // caller's transaction able to go on.
+        let added = Box::pin(central({
             let host = host.clone();
             async move {
-                laravel::model::create!(TenantDomain {
-                    tenant_id,
-                    host: &host,
-                    kind: DomainKind::Custom,
-                    is_primary: false,
-                    verification_token: &token,
+                db::transaction(async |_| {
+                    laravel::model::create!(TenantDomain {
+                        tenant_id,
+                        host: &host,
+                        kind: DomainKind::Custom,
+                        is_primary: false,
+                        verification_token: &token,
+                    })
+                    .await
                 })
                 .await
             }
-        })
+        }))
         .await;
         match added {
             Ok(domain) => Ok(Ok(domain)),

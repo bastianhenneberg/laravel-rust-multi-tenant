@@ -3,6 +3,27 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Upgrading
+
+- `TenantOperator::noted` now runs inside the transaction on the central connection that makes the change. Keep it
+  short: no mail, no HTTP call, no `outside_transaction()`; what has to follow the change goes into a job or
+  `db::after_commit`. Its own `db::transaction` becomes a savepoint. An error it returns now undoes the change. Two
+  things that worked in it before now fail: a query from a task it starts with `task::spawn`, and, on PostgreSQL, a
+  statement it lets fail and goes on after, which ends the whole transaction; wrap such a statement in a
+  `db::transaction` of its own.
+
+### Security
+
+- A change made in the console's pages is kept only together with its note. Before, a tenant was suspended, activated,
+  deleted, made or discarded, and a domain added, removed or made primary, even when `noted` failed afterwards: the
+  caller saw an error, and the application's audit log had no entry for a change that was made. The change and its
+  note now share one transaction on the central connection, and a job the change queues is pushed only once it
+  commits. A setting lives in the tenant's database, which that transaction doesn't reach: it is noted first, and the
+  note is undone when setting it fails; only a commit of the central database that fails after the setting was set
+  leaves it without its note. The MCP tools already ran in the transaction of their call.
+
 ## 0.3.1 – 2026-12-17
 
 ### Fixed

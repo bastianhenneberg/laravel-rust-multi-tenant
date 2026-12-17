@@ -231,7 +231,7 @@ The application's other workers leave that queue alone, and this one works no ot
 
 ## 7. The console
 
-Pages and MCP tools to look after the tenants: list and find them, make one, suspend, activate and delete it, add a customer's domain, prove it, make it primary or remove it, and set what the application lets the console set for a tenant. Every change is noted to the application, such as for its audit log.
+Pages and MCP tools to look after the tenants: list and find them, make one, suspend, activate and delete it, add a customer's domain, prove it, make it primary or remove it, and set what the application lets the console set for a tenant. Every change is noted to the application, such as for its audit log, in the transaction on the central connection that makes it: when `noted` fails, the change is undone and the caller gets the error, and a job the change queued is never pushed. `noted` runs inside that transaction, so it stays short and sends no mail; what has to follow the change goes into a job or `db::after_commit`. A setting lives in the tenant's database, out of that transaction's reach: it is noted first, and the note is undone when setting it fails.
 
 ```rust
 use laravel_rust_multi_tenant::{TenantAction, TenantChange, TenantOperator, TenantSetting};

@@ -248,6 +248,13 @@ pub struct NewTenantInput {
     admin: Option<String>,
 }
 
+/// Makes a change on the central connection and has it noted in the same transaction: when either fails, neither is
+/// kept, and the jobs the change queued are never pushed.
+async fn noting<T: Send>(change: impl Future<Output = laravel::Result<T>> + Send) -> laravel::Result<T> {
+    // Boxed at each layer, as the calls inside: a debug build's request stays within the 2 MiB of a thread's stack.
+    Box::pin(central(Box::pin(db::transaction(async |_| Box::pin(change).await)))).await
+}
+
 /// Starts making a tenant; why something entered can't be taken, for the form.
 pub(crate) async fn create<U: TenantOperator>(
     operator: &U,
@@ -257,19 +264,22 @@ pub(crate) async fn create<U: TenantOperator>(
     if let Some(admin) = input.admin.filter(|admin| !admin.trim().is_empty()) {
         new = new.admin(admin.trim());
     }
-    let queued = Box::pin(queue(new)).await?;
-    if let Ok(tenant) = &queued {
-        operator
-            .noted(TenantChange::of(
-                tenant,
-                TenantAction::Created,
-                "status",
-                None,
-                Some("provisioning"),
-            ))
-            .await?;
-    }
-    Ok(queued)
+    Box::pin(noting(async {
+        let queued = Box::pin(queue(new)).await?;
+        if let Ok(tenant) = &queued {
+            operator
+                .noted(TenantChange::of(
+                    tenant,
+                    TenantAction::Created,
+                    "status",
+                    None,
+                    Some("provisioning"),
+                ))
+                .await?;
+        }
+        Ok(queued)
+    }))
+    .await
 }
 
 /// Moves the tenant from `from` to `to`; `422` when it isn't `from`.
@@ -280,20 +290,21 @@ pub(crate) async fn change_status<U: TenantOperator>(
     to: TenantStatus,
 ) -> laravel::Result<()> {
     let (id, was, now) = (tenant.id, from.name(), to.name());
-    let changed = central(async move {
-        db::query!("UPDATE tenants SET status = {now}, updated_at = now() WHERE id = {id} AND status = {was}")
-            .update()
-            .await
-    })
-    .await?;
-    laravel::abort_unless(changed == 1, 422)?;
     let action = match to {
         TenantStatus::Suspended => TenantAction::Suspended,
         _ => TenantAction::Activated,
     };
-    operator
-        .noted(TenantChange::of(tenant, action, "status", Some(was), Some(now)))
-        .await
+    noting(async {
+        let changed =
+            db::query!("UPDATE tenants SET status = {now}, updated_at = now() WHERE id = {id} AND status = {was}")
+                .update()
+                .await?;
+        laravel::abort_unless(changed == 1, 422)?;
+        operator
+            .noted(TenantChange::of(tenant, action, "status", Some(was), Some(now)))
+            .await
+    })
+    .await
 }
 
 /// Starts deleting a suspended tenant, or removing what a failed making left of one; `confirmation` is its slug.
@@ -305,25 +316,31 @@ pub(crate) async fn destroy<U: TenantOperator>(
     if confirmation.trim() != tenant.slug {
         return Ok(Err(Refused::new(Refusal::Confirmation, tenant.slug.as_str())));
     }
-    let (action, status) = match tenant.status {
-        TenantStatus::Provisioning => {
+    if tenant.status == TenantStatus::Active {
+        return Err(laravel::abort_with(
+            422,
+            format!("tenant `{}` is deleted only once it is suspended", tenant.slug),
+        ));
+    }
+    noting(async {
+        let action = if tenant.status == TenantStatus::Provisioning {
             discard_queued(tenant).await?;
-            (TenantAction::Discarded, "provisioning")
-        }
-        TenantStatus::Suspended | TenantStatus::Deleting => {
+            TenantAction::Discarded
+        } else {
             delete_queued(tenant, &tenant.slug).await?;
-            (TenantAction::Deleted, tenant.status.name())
-        }
-        TenantStatus::Active => {
-            return Err(laravel::abort_with(
-                422,
-                format!("tenant `{}` is deleted only once it is suspended", tenant.slug),
-            ));
-        }
-    };
-    operator
-        .noted(TenantChange::of(tenant, action, "status", Some(status), None))
-        .await?;
+            TenantAction::Deleted
+        };
+        operator
+            .noted(TenantChange::of(
+                tenant,
+                action,
+                "status",
+                Some(tenant.status.name()),
+                None,
+            ))
+            .await
+    })
+    .await?;
     Ok(Ok(()))
 }
 
@@ -333,19 +350,22 @@ pub(crate) async fn add_domain<U: TenantOperator>(
     tenant: &Tenant,
     host: &str,
 ) -> laravel::Result<Result<TenantDomain, Refused>> {
-    let claimed = tenant.claim(host).await?;
-    if let Ok(domain) = &claimed {
-        operator
-            .noted(TenantChange::of(
-                tenant,
-                TenantAction::DomainAdded,
-                "domain",
-                None,
-                Some(&domain.host),
-            ))
-            .await?;
-    }
-    Ok(claimed)
+    noting(async {
+        let claimed = Box::pin(tenant.claim(host)).await?;
+        if let Ok(domain) = &claimed {
+            operator
+                .noted(TenantChange::of(
+                    tenant,
+                    TenantAction::DomainAdded,
+                    "domain",
+                    None,
+                    Some(&domain.host),
+                ))
+                .await?;
+        }
+        Ok(claimed)
+    })
+    .await
 }
 
 /// Removes a customer's domain.
@@ -354,16 +374,19 @@ pub(crate) async fn remove_domain<U: TenantOperator>(
     tenant: &Tenant,
     domain: &TenantDomain,
 ) -> laravel::Result<()> {
-    domain.remove().await?;
-    operator
-        .noted(TenantChange::of(
-            tenant,
-            TenantAction::DomainRemoved,
-            "domain",
-            Some(&domain.host),
-            None,
-        ))
-        .await
+    noting(async {
+        Box::pin(domain.remove()).await?;
+        operator
+            .noted(TenantChange::of(
+                tenant,
+                TenantAction::DomainRemoved,
+                "domain",
+                Some(&domain.host),
+                None,
+            ))
+            .await
+    })
+    .await
 }
 
 /// Makes a proven domain the tenant's primary host.
@@ -372,17 +395,20 @@ pub(crate) async fn make_primary<U: TenantOperator>(
     tenant: &Tenant,
     domain: &TenantDomain,
 ) -> laravel::Result<()> {
-    let was = tenant.primary_host().await?;
-    domain.make_primary().await?;
-    operator
-        .noted(TenantChange::of(
-            tenant,
-            TenantAction::DomainMadePrimary,
-            "primary_domain",
-            was.as_deref(),
-            Some(&domain.host),
-        ))
-        .await
+    noting(async {
+        let was = Box::pin(tenant.primary_host()).await?;
+        Box::pin(domain.make_primary()).await?;
+        operator
+            .noted(TenantChange::of(
+                tenant,
+                TenantAction::DomainMadePrimary,
+                "primary_domain",
+                was.as_deref(),
+                Some(&domain.host),
+            ))
+            .await
+    })
+    .await
 }
 
 /// Looks at a customer's domain's record soon, on the central worker; `422` for a subdomain.
@@ -393,6 +419,9 @@ pub(crate) async fn check_domain(domain: &TenantDomain) -> laravel::Result<()> {
 }
 
 /// Sets one of the tenant's settings, in its scope; `422` when it has no such setting or choice.
+///
+/// The setting lives in the tenant's database, which no transaction on the central connection reaches: it is noted
+/// first, and the note is undone when setting it fails.
 pub(crate) async fn change_setting<U: TenantOperator>(
     operator: &U,
     tenant: &Tenant,
@@ -407,15 +436,18 @@ pub(crate) async fn change_setting<U: TenantOperator>(
     if setting.value == value {
         return Ok(());
     }
-    let changed = run(tenant, async { operator.change_tenant_setting(name, value).await }).await??;
-    laravel::abort_unless(changed, 422)?;
-    operator
-        .noted(TenantChange::of(
-            tenant,
-            TenantAction::SettingChanged,
-            name,
-            Some(&setting.value),
-            Some(value),
-        ))
-        .await
+    noting(async {
+        operator
+            .noted(TenantChange::of(
+                tenant,
+                TenantAction::SettingChanged,
+                name,
+                Some(&setting.value),
+                Some(value),
+            ))
+            .await?;
+        let changed = run(tenant, async { operator.change_tenant_setting(name, value).await }).await??;
+        laravel::abort_unless(changed, 422)
+    })
+    .await
 }

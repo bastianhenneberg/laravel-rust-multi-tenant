@@ -231,7 +231,7 @@ Die anderen Worker der Anwendung lassen diese Queue in Ruhe, und dieser bedient 
 
 ## 7. Die Konsole
 
-Seiten und MCP-Werkzeuge, um die Mandanten zu betreuen: sie auflisten und finden, einen anlegen, sperren, aktivieren und löschen, eine Domain eines Kunden hinzufügen, belegen lassen, zur Hauptdomain machen oder entfernen, und einstellen, was die Anwendung der Konsole für einen Mandanten einstellen lässt. Jede Änderung wird der Anwendung gemeldet, etwa für ihr Änderungsprotokoll.
+Seiten und MCP-Werkzeuge, um die Mandanten zu betreuen: sie auflisten und finden, einen anlegen, sperren, aktivieren und löschen, eine Domain eines Kunden hinzufügen, belegen lassen, zur Hauptdomain machen oder entfernen, und einstellen, was die Anwendung der Konsole für einen Mandanten einstellen lässt. Jede Änderung wird der Anwendung gemeldet, etwa für ihr Änderungsprotokoll, und zwar in der Transaktion auf der zentralen Verbindung, die sie macht: Scheitert `noted`, wird die Änderung zurückgenommen und der Aufrufer bekommt den Fehler, und ein Job, den die Änderung eingereiht hat, wird nie abgeschickt. `noted` läuft in dieser Transaktion, bleibt also kurz und verschickt keine Mail; was der Änderung folgen muss, gehört in einen Job oder `db::after_commit`. Eine Einstellung liegt in der Datenbank des Mandanten, außer Reichweite dieser Transaktion: Sie wird zuerst gemeldet, und die Meldung wird zurückgenommen, wenn das Setzen scheitert.
 
 ```rust
 use laravel_rust_multi_tenant::{TenantAction, TenantChange, TenantOperator, TenantSetting};
