@@ -899,6 +899,44 @@ async fn a_killed_run_leaves_a_half_made_tenant_to_discard(app: Application) {
 }
 
 #[laravel::test(app = common::with_provisioning)]
+async fn a_tenants_lock_is_free_right_after_a_run_that_refused_under_it(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme"))
+        .await
+        .unwrap();
+    let key = format!("laravel-rust-multi-tenant {}", provisioning.name("acme"));
+    let asker = common::server(&provisioning.central.0);
+
+    for round in 0..50 {
+        let refused = laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme"))
+            .await
+            .unwrap_err()
+            .to_string();
+        let free = asker
+            .query(AssertSqlSafe(format!(
+                "SELECT pg_try_advisory_lock(hashtextextended('{key}', 0))"
+            )))
+            .scalar::<bool>()
+            .await
+            .unwrap();
+        asker
+            .query("SELECT pg_advisory_unlock_all()")
+            .statement()
+            .await
+            .unwrap();
+
+        assert!(refused.contains("exists already"), "round {round}: {refused}");
+        assert_eq!(
+            free,
+            Some(true),
+            "round {round}: the lock is still held after the refusal"
+        );
+    }
+    asker.disconnect();
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_provisioning)]
 async fn a_lock_its_holder_just_gave_up_doesnt_refuse_the_next_caller(app: Application) {
     let provisioning = Provisioning::make(&app).await;
     let key = format!("laravel-rust-multi-tenant {}", provisioning.name("acme"));

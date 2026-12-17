@@ -12,7 +12,7 @@ use laravel::queue::{Queueable, job};
 use laravel::time::Dates;
 
 use crate::connection;
-use crate::provision::{Lock, Provisioner, lock, note_failure, quote};
+use crate::provision::{Lock, Provisioner, locked, note_failure, quote};
 use crate::refusal::{Refusal, Refused};
 use crate::scope::central;
 use crate::settings::Settings;
@@ -122,61 +122,56 @@ async fn erase(id: i64) -> laravel::Result<()> {
         return Ok(());
     }
     let provisioner = Provisioner::connect(&settings)?;
-    let Some(mut lock) = lock(&settings, &tenant.database).await? else {
-        return Err(laravel::abort_with(
-            422,
-            format!("tenant `{}` is being changed right now", tenant.slug),
-        ));
-    };
-    if !lock.still(id, TenantStatus::Deleting).await? {
-        lock.release().await;
-        return Ok(());
-    }
-    let dumped = if provisioner.database_exists(&tenant.database).await? {
-        match dump(&tenant, &settings).await {
-            Ok(file) => Some(file),
-            Err(reason) => {
-                let failure = format!(
-                    "tenant `{}` wasn't deleted, as its database couldn't be dumped: {reason}",
-                    tenant.slug
-                );
-                lock.suspend_again(id, &failure).await?;
-                return Err(laravel::abort_with(500, failure));
-            }
+    locked(&settings, &tenant.database, async |lock| {
+        if !lock.still(id, TenantStatus::Deleting).await? {
+            return Ok(());
         }
-    } else {
-        // Dropped by an earlier try that failed after it: what is left are the role and the rows.
-        None
-    };
-    if let Err(left) = drop_all(&provisioner, &tenant).await {
-        lock.release().await;
-        let dumped = dumped.map_or_else(
-            || "its database was dropped before".to_owned(),
-            |file| format!("it was dumped to {}", file.display()),
-        );
-        return Err(laravel::abort_with(
-            500,
-            format!(
-                "tenant `{}` isn't deleted yet: {dumped}, but {left}; deleting it again goes on from there",
+        let dumped = if provisioner.database_exists(&tenant.database).await? {
+            match dump(&tenant, &settings).await {
+                Ok(file) => Some(file),
+                Err(reason) => {
+                    let failure = format!(
+                        "tenant `{}` wasn't deleted, as its database couldn't be dumped: {reason}",
+                        tenant.slug
+                    );
+                    lock.suspend_again(id, &failure).await?;
+                    return Err(laravel::abort_with(500, failure));
+                }
+            }
+        } else {
+            // Dropped by an earlier try that failed after it: what is left are the role and the rows.
+            None
+        };
+        if let Err(left) = drop_all(&provisioner, &tenant).await {
+            let dumped = dumped.map_or_else(
+                || "its database was dropped before".to_owned(),
+                |file| format!("it was dumped to {}", file.display()),
+            );
+            return Err(laravel::abort_with(
+                500,
+                format!(
+                    "tenant `{}` isn't deleted yet: {dumped}, but {left}; deleting it again goes on from there",
+                    tenant.slug
+                ),
+            ));
+        }
+        if let Err(error) = (TenantDeleted {
+            tenant_id: tenant.id,
+            slug: tenant.slug.clone(),
+        })
+        .dispatch()
+        .await
+        {
+            return Err(error.context(format!(
+                "tenant `{}` isn't deleted yet: its database and role are gone, but a listener of `TenantDeleted` \
+                 failed; deleting it again dispatches it again",
                 tenant.slug
-            ),
-        ));
-    }
-    if let Err(error) = (TenantDeleted {
-        tenant_id: tenant.id,
-        slug: tenant.slug.clone(),
+            )));
+        }
+        finish(lock, &tenant).await
     })
-    .dispatch()
-    .await
-    {
-        lock.release().await;
-        return Err(error.context(format!(
-            "tenant `{}` isn't deleted yet: its database and role are gone, but a listener of `TenantDeleted` failed; \
-             deleting it again dispatches it again",
-            tenant.slug
-        )));
-    }
-    finish(lock, &tenant).await
+    .await?
+    .ok_or_else(|| laravel::abort_with(422, format!("tenant `{}` is being changed right now", tenant.slug)))
 }
 
 /// A tenant's database and role are gone; its rows go right after. For what the application keeps of the tenant
@@ -195,7 +190,7 @@ pub struct TenantDeleted {
 }
 
 /// Removes the tenant's rows and forgets its connection.
-async fn finish(lock: Lock, tenant: &Tenant) -> laravel::Result<()> {
+async fn finish(lock: &mut Lock, tenant: &Tenant) -> laravel::Result<()> {
     lock.delete(tenant.id).await?;
     connection::forget(tenant.id);
     Ok(())

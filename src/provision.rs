@@ -145,27 +145,29 @@ impl NewTenant {
 /// is being made or was left half made; `500` when a step fails, `TENANCY_PROVISION_DATABASE_URL` is missing or names
 /// another server, or the central database, `postgres` or `template1` is still open to every role.
 pub async fn create(new: NewTenant) -> laravel::Result<Tenant> {
-    let settings = laravel::resolve::<Settings>().await?;
+    let settings = Settings::clone(&*laravel::resolve::<Settings>().await?);
     let plan = Plan::check(&new, &settings)?.map_err(Refused::into_error)?;
     let provisioner = Provisioner::connect(&settings)?;
     provisioner.refuse_open_databases(&plan.central).await?;
-    let Some(lock) = lock(&settings, &plan.name).await? else {
-        return Err(laravel::abort_with(
-            422,
-            format!("tenant `{}` is being made right now", plan.slug),
-        ));
-    };
-    let tenant = Box::pin(plan.insert(&new)).await?.map_err(Refused::into_error)?;
-    Box::pin(make(
-        plan,
-        provisioner,
-        lock,
-        tenant,
-        new.admin,
-        Settings::clone(&settings),
-        Failed::Remove,
-    ))
-    .await
+    laravel::task::spawn(async move {
+        let (name, slug) = (plan.name.clone(), plan.slug.clone());
+        locked(&settings, &name, async |lock| {
+            let tenant = Box::pin(plan.insert(&new)).await?.map_err(Refused::into_error)?;
+            Box::pin(make(
+                &plan,
+                &provisioner,
+                lock,
+                tenant,
+                new.admin.as_deref(),
+                &settings,
+                Failed::Remove,
+            ))
+            .await
+        })
+        .await?
+        .ok_or_else(|| being_made(&slug))
+    })
+    .await?
 }
 
 /// The queue the central worker that holds `TENANCY_PROVISION_DATABASE_URL` works: [`ProvisionTenant`],
@@ -216,53 +218,52 @@ enum Failed {
 }
 
 /// Makes the tenant whose row `plan` inserted, under `lock`: everything after the row, then active. When a step fails,
-/// what was made is removed again, the row as `failed` says. The steps run in a task of their own: a caller that stops
-/// waiting, as a job past its timeout, doesn't stop them halfway.
+/// what was made is removed again, the row as `failed` says. Its callers run it in a task of their own: a caller that
+/// stops waiting, as a job past its timeout, doesn't stop it halfway.
 async fn make(
-    plan: Plan,
-    provisioner: Provisioner,
-    lock: Lock,
+    plan: &Plan,
+    provisioner: &Provisioner,
+    lock: &mut Lock,
     tenant: Tenant,
-    admin: Option<String>,
-    settings: Settings,
+    admin: Option<&str>,
+    settings: &Settings,
     failed: Failed,
 ) -> laravel::Result<Tenant> {
-    let made = laravel::task::spawn(async move {
-        let mut made = Made::default();
-        let built = Box::pin(plan.build(&provisioner, &tenant, &settings, admin.as_deref(), &mut made)).await;
-        match built {
-            Ok(()) => {
-                lock.activate(tenant.id).await.map_err(|error| {
-                    laravel::abort_with(
-                        500,
-                        format!(
-                            "tenant `{0}` was made but couldn't be marked active: {error}; `tenants:discard {0}` \
-                             removes it",
-                            plan.slug
-                        ),
-                    )
-                })?;
-                if let Err(error) = note_next_job(&tenant).await {
-                    // The hourly look at every tenant still finds the jobs.
-                    laravel::report(error);
-                }
-                let id = tenant.id;
-                Box::pin(central(async move { Tenant::find_or_fail(id).await })).await
-            }
-            Err(error) => Err(laravel::abort_with(
-                500,
-                match remove(&provisioner, lock, &plan.name, &plan.slug, tenant.id, &made, failed).await {
-                    Ok(()) => format!("tenant `{}` wasn't made: {error}", plan.slug),
-                    Err(left) => format!(
-                        "tenant `{0}` wasn't made: {error}; {left}: once that is fixed, `tenants:discard {0}` removes \
-                         the rest",
-                        plan.slug
-                    ),
-                },
-            )),
-        }
-    });
-    made.await?
+    let mut made = Made::default();
+    let built = Box::pin(plan.build(provisioner, &tenant, settings, admin, &mut made)).await;
+    if let Err(error) = built {
+        return Err(laravel::abort_with(
+            500,
+            match remove(provisioner, lock, &plan.name, &plan.slug, tenant.id, &made, failed).await {
+                Ok(()) => format!("tenant `{}` wasn't made: {error}", plan.slug),
+                Err(left) => format!(
+                    "tenant `{0}` wasn't made: {error}; {left}: once that is fixed, `tenants:discard {0}` removes the \
+                     rest",
+                    plan.slug
+                ),
+            },
+        ));
+    }
+    lock.activate(tenant.id).await.map_err(|error| {
+        laravel::abort_with(
+            500,
+            format!(
+                "tenant `{0}` was made but couldn't be marked active: {error}; `tenants:discard {0}` removes it",
+                plan.slug
+            ),
+        )
+    })?;
+    if let Err(error) = note_next_job(&tenant).await {
+        // The hourly look at every tenant still finds the jobs.
+        laravel::report(error);
+    }
+    let id = tenant.id;
+    Box::pin(central(async move { Tenant::find_or_fail(id).await })).await
+}
+
+/// The refusal while another run holds the tenant's lock.
+fn being_made(slug: &str) -> laravel::Error {
+    laravel::abort_with(422, format!("tenant `{slug}` is being made right now"))
 }
 
 /// Removes a tenant a stopped run left half made.
@@ -290,36 +291,33 @@ pub async fn discard(slug: &str) -> laravel::Result<()> {
         ));
     }
     let provisioner = Provisioner::connect(&settings)?;
-    let Some(mut lock) = lock(&settings, &tenant.database).await? else {
-        return Err(laravel::abort_with(
-            422,
-            format!("tenant `{slug}` is being made right now"),
-        ));
-    };
-    // What was read before the lock may be out of date: a run can have finished in between. `remove` checks again,
-    // as it does for a run's own way back; this check answers `422` before anything is looked at.
-    if !lock.still_half_made(tenant.id).await? {
-        lock.release().await;
-        return Err(laravel::abort_with(
-            422,
-            format!("tenant `{slug}` isn't half made any more"),
-        ));
-    }
-    let made = Made {
-        role: provisioner.role_exists(&tenant.db_username).await?,
-        database: provisioner.owns(&tenant.database, &tenant.db_username).await?,
-    };
-    remove(
-        &provisioner,
-        lock,
-        &tenant.database,
-        &slug,
-        tenant.id,
-        &made,
-        Failed::Remove,
-    )
-    .await
-    .map_err(|left| laravel::abort_with(500, format!("tenant `{slug}` wasn't discarded: {left}")))
+    locked(&settings, &tenant.database, async |lock| {
+        // What was read before the lock may be out of date: a run can have finished in between. `remove` checks
+        // again, as it does for a run's own way back; this check answers `422` before anything is looked at.
+        if !lock.still_half_made(tenant.id).await? {
+            return Err(laravel::abort_with(
+                422,
+                format!("tenant `{slug}` isn't half made any more"),
+            ));
+        }
+        let made = Made {
+            role: provisioner.role_exists(&tenant.db_username).await?,
+            database: provisioner.owns(&tenant.database, &tenant.db_username).await?,
+        };
+        remove(
+            &provisioner,
+            lock,
+            &tenant.database,
+            &slug,
+            tenant.id,
+            &made,
+            Failed::Remove,
+        )
+        .await
+        .map_err(|left| laravel::abort_with(500, format!("tenant `{slug}` wasn't discarded: {left}")))
+    })
+    .await?
+    .ok_or_else(|| being_made(&slug))
 }
 
 /// A lock on the tenant named `name` while it is made or discarded, held by a transaction on the central connection:
@@ -329,7 +327,7 @@ pub async fn discard(slug: &str) -> laravel::Result<()> {
 /// that was killed ends its lock so, and so does one only dropped on a way that refuses or fails. Every taking of a lock
 /// asks again for up to [`LOCK_WAIT`], so a caller right after such an end finds the tenant free; one that is being made
 /// or deleted holds its lock far longer.
-pub(crate) async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Lock>> {
+async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Lock>> {
     let mut transaction = db::connection(&settings.central)?.begin().await?;
     let key = literal(&format!("laravel-rust-multi-tenant {name}"));
     let asks = LOCK_WAIT.as_millis() / LOCK_ASKED_EVERY.as_millis();
@@ -341,13 +339,13 @@ pub(crate) async fn lock(settings: &Settings, name: &str) -> laravel::Result<Opt
             .scalar::<bool>()
             .await?;
         if locked == Some(true) {
-            return Ok(Some(Lock(transaction)));
+            return Ok(Some(Lock(Some(transaction))));
         }
         if asked < asks {
             laravel::task::sleep(LOCK_ASKED_EVERY).await;
         }
     }
-    let _ = transaction.rollback().await;
+    rolled_back(transaction).await;
     Ok(None)
 }
 
@@ -357,9 +355,26 @@ const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// How often the taking of a tenant's lock asks again while it waits.
 const LOCK_ASKED_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// The lock on a tenant, and the transaction that holds it. What a destructive step decides on is read in it, with the
-/// tenant's row locked as well, so nothing changes the tenant between the reading and the step.
-pub(crate) struct Lock(Transaction<'static>);
+/// Runs `work` under the lock on the tenant `name`, and ends the lock before it returns, on every way `work` ends:
+/// committed by the step of `work` that ended it, or rolled back here. A lock only dropped, as when `work` panics or
+/// its caller stops waiting, ends with its connection, a moment later. `None` while another holds the lock.
+pub(crate) async fn locked<T>(
+    settings: &Settings,
+    name: &str,
+    work: impl AsyncFnOnce(&mut Lock) -> laravel::Result<T>,
+) -> laravel::Result<Option<T>> {
+    let Some(mut lock) = lock(settings, name).await? else {
+        return Ok(None);
+    };
+    let done = work(&mut lock).await;
+    lock.end().await;
+    done.map(Some)
+}
+
+/// The lock on a tenant, and the transaction that holds it until a step commits what it changed, or [`locked`] ends it.
+/// What a destructive step decides on is read in it, with the tenant's row locked as well, so nothing changes the
+/// tenant between the reading and the step.
+pub(crate) struct Lock(Option<Transaction<'static>>);
 
 impl Lock {
     /// Whether the tenant is still `provisioning`; its row stays locked until the lock ends.
@@ -371,6 +386,8 @@ impl Lock {
     pub(crate) async fn still(&mut self, id: i64, status: TenantStatus) -> laravel::Result<bool> {
         let found = self
             .0
+            .as_mut()
+            .ok_or_else(ended)?
             .query(AssertSqlSafe(format!(
                 "SELECT status FROM tenants WHERE id = {id} FOR UPDATE"
             )))
@@ -380,42 +397,62 @@ impl Lock {
     }
 
     /// Makes the tenant suspended again, with why its deleting failed, and ends the lock with it.
-    pub(crate) async fn suspend_again(mut self, id: i64, failure: &str) -> laravel::Result<()> {
+    pub(crate) async fn suspend_again(&mut self, id: i64, failure: &str) -> laravel::Result<()> {
         let failure = literal(failure);
-        self.0
-            .query(AssertSqlSafe(format!(
-                "UPDATE tenants SET status = 'suspended', failure = {failure}, updated_at = now() WHERE id = {id}"
-            )))
-            .statement()
-            .await?;
-        self.0.commit().await
+        self.commit(&[format!(
+            "UPDATE tenants SET status = 'suspended', failure = {failure}, updated_at = now() WHERE id = {id}"
+        )])
+        .await
     }
 
     /// Makes the tenant active, and ends the lock with it.
-    async fn activate(mut self, id: i64) -> laravel::Result<()> {
-        self.0
-            .query(AssertSqlSafe(format!(
-                "UPDATE tenants SET status = 'active', failure = NULL, updated_at = now() WHERE id = {id}"
-            )))
-            .statement()
-            .await?;
-        self.0.commit().await
+    async fn activate(&mut self, id: i64) -> laravel::Result<()> {
+        self.commit(&[format!(
+            "UPDATE tenants SET status = 'active', failure = NULL, updated_at = now() WHERE id = {id}"
+        )])
+        .await
     }
 
     /// Deletes the tenant's rows, and ends the lock with it.
-    pub(crate) async fn delete(mut self, id: i64) -> laravel::Result<()> {
-        self.0
-            .query(AssertSqlSafe(format!(
-                "DELETE FROM tenant_domains WHERE tenant_id = {id}; DELETE FROM tenants WHERE id = {id}"
-            )))
-            .unprepared()
-            .await?;
-        self.0.commit().await
+    pub(crate) async fn delete(&mut self, id: i64) -> laravel::Result<()> {
+        self.commit(&[
+            format!("DELETE FROM tenant_domains WHERE tenant_id = {id}"),
+            format!("DELETE FROM tenants WHERE id = {id}"),
+        ])
+        .await
     }
 
-    pub(crate) async fn release(self) {
-        let _ = self.0.rollback().await;
+    /// Runs `statements` in the lock's transaction and commits them, which ends the lock; when one fails, none is kept.
+    async fn commit(&mut self, statements: &[String]) -> laravel::Result<()> {
+        let mut transaction = self.0.take().ok_or_else(ended)?;
+        for statement in statements {
+            if let Err(error) = transaction.query(AssertSqlSafe(statement.clone())).statement().await {
+                rolled_back(transaction).await;
+                return Err(error);
+            }
+        }
+        transaction.commit().await
     }
+
+    /// Ends the lock, unless a step ended it already.
+    async fn end(&mut self) {
+        if let Some(transaction) = self.0.take() {
+            rolled_back(transaction).await;
+        }
+    }
+}
+
+/// Rolls `transaction` back. A rollback that fails is reported, not returned, so it doesn't hide what the work under
+/// the lock answered; the lock then ends with the connection.
+async fn rolled_back(transaction: Transaction<'static>) {
+    if let Err(error) = transaction.rollback().await {
+        laravel::report(error);
+    }
+}
+
+/// The error of a step that needs the lock after another step ended it.
+fn ended() -> laravel::Error {
+    laravel::abort_with(500, "the tenant's lock has ended already")
 }
 
 /// The names a new tenant gets, checked before anything is made.
@@ -630,7 +667,7 @@ struct Made {
 /// while it is still `provisioning`; what was left, if anything.
 async fn remove(
     provisioner: &Provisioner,
-    mut lock: Lock,
+    lock: &mut Lock,
     name: &str,
     slug: &str,
     id: i64,
@@ -640,13 +677,11 @@ async fn remove(
     match lock.still_half_made(id).await {
         Ok(true) => {}
         Ok(false) => {
-            lock.release().await;
             return Err(format!(
                 "nothing was removed, as tenant `{slug}` isn't half made any more"
             ));
         }
         Err(error) => {
-            lock.release().await;
             return Err(format!(
                 "nothing was removed, as tenant `{slug}` couldn't be read: {error}"
             ));
@@ -669,11 +704,9 @@ async fn remove(
         left.push(format!("the role `{name}`"));
     }
     if !left.is_empty() {
-        lock.release().await;
         return Err(format!("{} could not be removed", left.join(" and ")));
     }
     if failed == Failed::Keep {
-        lock.release().await;
         return Ok(());
     }
     lock.delete(id)
@@ -979,7 +1012,7 @@ impl ProvisionTenant {
 
 /// Makes the tenant `id` whose row is there, still being made; nothing when it is gone or no longer being made.
 async fn provision(id: i64, admin: Option<String>) -> laravel::Result<()> {
-    let settings = laravel::resolve::<Settings>().await?;
+    let settings = Settings::clone(&*laravel::resolve::<Settings>().await?);
     let Some(tenant) = Tenant::find_central(id).await? else {
         return Ok(());
     };
@@ -989,27 +1022,28 @@ async fn provision(id: i64, admin: Option<String>) -> laravel::Result<()> {
     let plan = Plan::of(&tenant, &settings).await?;
     let provisioner = Provisioner::connect(&settings)?;
     provisioner.refuse_open_databases(&plan.central).await?;
-    let Some(mut lock) = lock(&settings, &plan.name).await? else {
-        return Err(laravel::abort_with(
-            422,
-            format!("tenant `{}` is being made right now", plan.slug),
-        ));
-    };
-    if !lock.still_half_made(id).await? {
-        lock.release().await;
-        return Ok(());
-    }
-    Box::pin(make(
-        plan,
-        provisioner,
-        lock,
-        tenant,
-        admin,
-        Settings::clone(&settings),
-        Failed::Keep,
-    ))
-    .await?;
-    Ok(())
+    laravel::task::spawn(async move {
+        let (name, slug) = (plan.name.clone(), plan.slug.clone());
+        locked(&settings, &name, async |lock| {
+            if !lock.still_half_made(id).await? {
+                return Ok(());
+            }
+            Box::pin(make(
+                &plan,
+                &provisioner,
+                lock,
+                tenant,
+                admin.as_deref(),
+                &settings,
+                Failed::Keep,
+            ))
+            .await?;
+            Ok(())
+        })
+        .await?
+        .ok_or_else(|| being_made(&slug))
+    })
+    .await?
 }
 
 /// Starts removing what a failed making left of `tenant`, as [`discard`] does, in [`DiscardTenant`] on [`QUEUE`].
