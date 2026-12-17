@@ -206,20 +206,19 @@ async fn check_domains(
     host: Option<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    let settings = laravel::resolve::<Settings>().await?;
     let checked = if let Some(host) = host {
-        let claims: Vec<_> = TenantDomain::all_at(&host)
-            .await?
-            .into_iter()
-            .filter(|domain| domain.kind == DomainKind::Custom)
-            .collect();
-        if claims.is_empty() {
+        let Some(checked) = in_own_task({
+            let host = host.clone();
+            move || check_claims_to(host)
+        })
+        .await?
+        else {
             console.error(format!("`{host}` is no customer's domain."));
             return Ok(1);
-        }
-        domains::check_all(claims, &settings).await?
+        };
+        checked
     } else {
-        let run = domains::check_due(&settings).await?;
+        let run = in_own_task(check_due).await?;
         if run.dropped > 0 {
             console.info(format!("{} claims whose time ran out were dropped.", run.dropped));
         }
@@ -238,6 +237,37 @@ async fn check_domains(
         }
     }
     Ok(0)
+}
+
+/// Checks each tenant's claim to `host` now; `None` when no tenant claims it as its own domain.
+async fn check_claims_to(host: String) -> laravel::Result<Option<Vec<(TenantDomain, Verification)>>> {
+    let claims: Vec<_> = TenantDomain::all_at(&host)
+        .await?
+        .into_iter()
+        .filter(|domain| domain.kind == DomainKind::Custom)
+        .collect();
+    if claims.is_empty() {
+        return Ok(None);
+    }
+    let settings = laravel::resolve::<Settings>().await?;
+    Ok(Some(domains::check_all(claims, &settings).await?))
+}
+
+/// Checks the domains that are due.
+async fn check_due() -> laravel::Result<domains::Run> {
+    domains::check_due(&*laravel::resolve::<Settings>().await?).await
+}
+
+/// Starts `work` in a task of its own, which begins at the foot of a thread's stack, and waits for it. The scheduler
+/// runs a command deep in its own frames, which in a debug build of laravel-rust 0.4 take most of the 2 MiB of a
+/// runtime's or a test's thread. The work's future is made and boxed only in the new task: made here, it would take a
+/// frame of its size on the deep stack first.
+async fn in_own_task<T, Work>(work: impl FnOnce() -> Work + Send + 'static) -> laravel::Result<T>
+where
+    T: Send + 'static,
+    Work: Future<Output = laravel::Result<T>> + Send + 'static,
+{
+    laravel::task::spawn(async move { Box::pin(work()).await }).await?
 }
 
 /// The tenant with this slug, from the central database.
