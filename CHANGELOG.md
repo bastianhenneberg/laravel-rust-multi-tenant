@@ -23,6 +23,9 @@ All notable changes to this crate are documented here. The format follows
   `create_queued` with `422`. The direction marks and the joiners stay allowed. Tenants made before keep their names.
   `Refusal` has the new variant `NameCharacters`. Run `laravel multi-tenant:ui` for the new key's words, in English
   and German; `assert_ui_current` fails until then.
+- A central database whose name in `DATABASE_URL` is percent-encoded (`my%5Fapp`) now names a new tenant's database
+  after the decoded name (`my_app_acme`), as the driver connects to it. A tenant made before keeps the database its
+  row names.
 
 ### Security
 
