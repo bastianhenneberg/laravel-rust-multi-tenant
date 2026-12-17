@@ -53,6 +53,10 @@ All notable changes to this crate are documented here. The format follows
 
 ### Fixed
 
+- Making, discarding or deleting a tenant right after a run on it ended no longer answers `422` "being made right
+  now": a lock whose holder ended is freed only once the database server notices the holder's connection closed, as
+  after a killed process or a run that refused or failed. Taking a tenant's lock now asks again for up to a second
+  before it refuses.
 - The central connection's database and host are read from its URL decoded, as the driver reads them. With a name
   like `my%5Fapp`, the tenants' databases were named after the encoded text, and the check that refuses a central
   database open to every role asked about a database that doesn't exist, and so let it pass.

@@ -324,17 +324,38 @@ pub async fn discard(slug: &str) -> laravel::Result<()> {
 
 /// A lock on the tenant named `name` while it is made or discarded, held by a transaction on the central connection:
 /// it ends with the transaction, or with the connection when its process is killed. `None` while another holds it.
+///
+/// A lock whose holder ended is free only once the server notices its connection closed, a moment later: a process
+/// that was killed ends its lock so, and so does one only dropped on a way that refuses or fails. Every taking of a lock
+/// asks again for up to [`LOCK_WAIT`], so a caller right after such an end finds the tenant free; one that is being made
+/// or deleted holds its lock far longer.
 pub(crate) async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Lock>> {
     let mut transaction = db::connection(&settings.central)?.begin().await?;
     let key = literal(&format!("laravel-rust-multi-tenant {name}"));
-    let locked = transaction
-        .query(AssertSqlSafe(format!(
-            "SELECT pg_try_advisory_xact_lock(hashtextextended({key}, 0))"
-        )))
-        .scalar::<bool>()
-        .await?;
-    Ok((locked == Some(true)).then_some(Lock(transaction)))
+    let asks = LOCK_WAIT.as_millis() / LOCK_ASKED_EVERY.as_millis();
+    for asked in 0..=asks {
+        let locked = transaction
+            .query(AssertSqlSafe(format!(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended({key}, 0))"
+            )))
+            .scalar::<bool>()
+            .await?;
+        if locked == Some(true) {
+            return Ok(Some(Lock(transaction)));
+        }
+        if asked < asks {
+            laravel::task::sleep(LOCK_ASKED_EVERY).await;
+        }
+    }
+    let _ = transaction.rollback().await;
+    Ok(None)
 }
+
+/// How long the taking of a tenant's lock waits for a holder that ended, whose lock the server hasn't freed yet.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How often the taking of a tenant's lock asks again while it waits.
+const LOCK_ASKED_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The lock on a tenant, and the transaction that holds it. What a destructive step decides on is read in it, with the
 /// tenant's row locked as well, so nothing changes the tenant between the reading and the step.

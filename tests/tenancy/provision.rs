@@ -899,6 +899,33 @@ async fn a_killed_run_leaves_a_half_made_tenant_to_discard(app: Application) {
 }
 
 #[laravel::test(app = common::with_provisioning)]
+async fn a_lock_its_holder_just_gave_up_doesnt_refuse_the_next_caller(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    let key = format!("laravel-rust-multi-tenant {}", provisioning.name("acme"));
+    let holder = common::server(&provisioning.central.0);
+    let mut held = holder.begin().await.unwrap();
+    held.query(AssertSqlSafe(format!(
+        "SELECT pg_advisory_xact_lock(hashtextextended('{key}', 0))"
+    )))
+    .statement()
+    .await
+    .unwrap();
+
+    // The lock ends a moment after the caller asks for it, as one does whose holder was killed or dropped it.
+    let ending = laravel::task::spawn(async move {
+        laravel::task::sleep(std::time::Duration::from_millis(300)).await;
+        held.rollback().await.unwrap();
+    });
+    let made = laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme")).await;
+    ending.await.unwrap();
+
+    assert!(made.is_ok(), "{made:?}");
+    assert_eq!(status("acme").await, Some(TenantStatus::Active));
+    holder.disconnect();
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_provisioning)]
 async fn a_run_that_finishes_while_discard_waits_for_the_lock_keeps_its_tenant(app: Application) {
     let provisioning = Provisioning::make(&app).await;
     laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme"))
