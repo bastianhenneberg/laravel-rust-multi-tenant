@@ -277,8 +277,9 @@ async fn a_tenant_whose_listener_fails_stays_being_deleted_and_deleting_it_again
     provisioning.drop().await;
 }
 
-/// What [`a_dump_never_sees_the_provisioning_connection`] runs in a program that holds the provisioning connection, as
-/// the worker that deletes does: deletes the suspended tenant `leak`. Does nothing in a test run.
+/// What [`delete_in_a_holder`] runs in a program that holds the provisioning connection, as the worker that deletes
+/// does: deletes the suspended tenant `leak`, with the `pg_dump` the test put first in the path. Does nothing in a test
+/// run.
 #[laravel::test(app = common::with_deleting)]
 async fn deleted_by_a_holder(app: Application) {
     let Ok(marker) = std::env::var("TENANCY_TEST_DUMP_ENVIRONMENT") else {
@@ -287,27 +288,31 @@ async fn deleted_by_a_holder(app: Application) {
     let provisioning = Provisioning::make(&app).await;
     suspended(&app, "leak").await;
     let deleted = laravel_rust_multi_tenant::delete("leak", "leak").await;
-    std::fs::write(format!("{marker}.deleted"), format!("{deleted:?}")).unwrap();
+    let left = (provisioning.databases().await, provisioning.roles().await);
+    std::fs::write(format!("{marker}.deleted"), format!("{deleted:?} {left:?}")).unwrap();
     provisioning.drop().await;
 }
 
-#[laravel::test(app = common::create)]
-async fn a_dump_never_sees_the_provisioning_connection(_app: Application) {
-    let markers = Markers::new();
+/// Deletes a tenant in [`deleted_by_a_holder`], on a central database of its own that `name` tells apart, whose
+/// `pg_dump` runs `script` with the real one's path in `$1`; what the deleting answered and how many databases and
+/// roles of tenants were left.
+async fn delete_in_a_holder(markers: &Markers, name: &str, script: &str) -> String {
     let marker = markers.file("environment");
     let bin = markers.file("bin");
     std::fs::create_dir(&bin).unwrap();
     let pg_dump = Process::new(["sh", "-c", "command -v pg_dump"]).run().await.unwrap();
-    // A `pg_dump` first in the path that writes down its environment, then runs the real one.
-    let script = format!(
-        "#!/bin/sh\ntr '\\000' '\\n' < /proc/$$/environ > '{}'\nexec '{}' \"$@\"\n",
-        marker.display(),
-        pg_dump.output().trim()
-    );
     let fake = bin.join("pg_dump");
-    std::fs::write(&fake, script).unwrap();
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh
+set -- '{}' \"$@\"\n{script}",
+            pg_dump.output().trim()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let central = format!("tenancy_test_{}_dump_processes", std::process::id());
+    let central = format!("tenancy_test_{}_{name}_processes", std::process::id());
 
     let holder = Process::new([
         std::env::current_exe().unwrap().into_os_string(),
@@ -330,8 +335,26 @@ async fn a_dump_never_sees_the_provisioning_connection(_app: Application) {
     .unwrap();
 
     assert!(holder.successful(), "{}{}", holder.output(), holder.error_output());
-    let deleted = std::fs::read_to_string(format!("{}.deleted", marker.display())).unwrap();
-    assert_eq!(deleted, "Ok(())");
+    std::fs::read_to_string(format!("{}.deleted", marker.display())).unwrap()
+}
+
+#[laravel::test(app = common::create)]
+async fn a_dump_never_sees_the_provisioning_connection(_app: Application) {
+    let markers = Markers::new();
+    let marker = markers.file("environment");
+
+    // Writes down its environment, then runs the real one.
+    let deleted = delete_in_a_holder(
+        &markers,
+        "dump",
+        &format!(
+            "real=$1; shift\ntr '\\000' '\\n' < /proc/$$/environ > '{}'\nexec \"$real\" \"$@\"\n",
+            marker.display()
+        ),
+    )
+    .await;
+
+    assert_eq!(deleted, "Ok(()) (0, 0)");
     let environment = std::fs::read_to_string(&marker).unwrap();
     let names: Vec<&str> = environment
         .lines()
@@ -341,6 +364,28 @@ async fn a_dump_never_sees_the_provisioning_connection(_app: Application) {
     assert!(names.contains(&"PGPASSWORD"), "{names:?}");
     assert!(!names.contains(&"TENANCY_PROVISION_DATABASE_URL"), "{names:?}");
     assert!(!names.contains(&"DATABASE_URL"), "{names:?}");
+}
+
+#[laravel::test(app = common::create)]
+async fn a_database_an_earlier_try_was_still_dropping_is_deleted_without_a_dump(_app: Application) {
+    let markers = Markers::new();
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let server = url.rsplit_once('/').unwrap().0;
+
+    // The database is there when the deleting looks, and gone when `pg_dump` opens it: an earlier try that was stopped
+    // while it dropped the database left the server dropping it.
+    let deleted = delete_in_a_holder(
+        &markers,
+        "dropping",
+        &format!(
+            "for argument; do database=$argument; done\ndatabase=${{database##*/}}; database=${{database%%\\?*}}\n\
+             psql -q '{server}/postgres' -c \"DROP DATABASE \\\"$database\\\" WITH (FORCE)\" >&2\n\
+             echo \"pg_dump: error: database \\\"$database\\\" does not exist\" >&2\nexit 1\n"
+        ),
+    )
+    .await;
+
+    assert_eq!(deleted, "Ok(()) (0, 0)");
 }
 
 /// What [`a_process_that_holds_the_provisioning_connection_keeps_it_from_its_children`] runs in a program of its own:

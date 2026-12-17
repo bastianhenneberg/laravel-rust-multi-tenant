@@ -57,6 +57,9 @@ All notable changes to this crate are documented here. The format follows
 
 ### Fixed
 
+- Deleting a tenant again after a try that was stopped while it dropped the tenant's database goes on to the end. The
+  server went on dropping the database; the next try still saw it, its dump found it gone, and the tenant stood
+  suspended without a database. A dump that fails now asks once more whether the database is there.
 - Making, discarding or deleting a tenant right after a run on it ended no longer answers `422` "being made right
   now". A run that refused or failed under a tenant's lock dropped the lock with its connection, which the database
   server frees only once it notices the connection closed; every run now ends its lock before it returns, on every

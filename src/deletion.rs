@@ -129,6 +129,8 @@ async fn erase(id: i64) -> laravel::Result<()> {
         let dumped = if provisioner.database_exists(&tenant.database).await? {
             match dump(&tenant, &settings).await {
                 Ok(file) => Some(file),
+                // An earlier try was stopped while it dropped the database, which the server went on dropping.
+                Err(_) if !provisioner.database_exists(&tenant.database).await? => None,
                 Err(reason) => {
                     let failure = format!(
                         "tenant `{}` wasn't deleted, as its database couldn't be dumped: {reason}",
