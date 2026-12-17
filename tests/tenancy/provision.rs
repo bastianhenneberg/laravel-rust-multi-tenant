@@ -900,14 +900,27 @@ async fn a_killed_run_leaves_a_half_made_tenant_to_discard(app: Application) {
 
 #[laravel::test(app = common::with_provisioning)]
 async fn a_tenants_lock_is_free_right_after_a_run_that_refused_under_it(app: Application) {
+    const ROUNDS: i64 = 100;
     let provisioning = Provisioning::make(&app).await;
     laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme"))
         .await
         .unwrap();
     let key = format!("laravel-rust-multi-tenant {}", provisioning.name("acme"));
     let asker = common::server(&provisioning.central.0);
+    let central = provisioning.central.0.clone();
+    let sessions = async || {
+        asker
+            .query(AssertSqlSafe(format!(
+                "SELECT sessions FROM pg_stat_database WHERE datname = '{central}'"
+            )))
+            .scalar::<i64>()
+            .await
+            .unwrap()
+            .unwrap()
+    };
 
-    for round in 0..50 {
+    let before = sessions().await;
+    for round in 0..ROUNDS {
         let refused = laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme"))
             .await
             .unwrap_err()
@@ -932,6 +945,15 @@ async fn a_tenants_lock_is_free_right_after_a_run_that_refused_under_it(app: App
             "round {round}: the lock is still held after the refusal"
         );
     }
+    // The server counts a session once it ends. A lock that was ended goes back to the pool with its connection; one
+    // only dropped closes it, which the server notices a moment later than the run returns, and the next run opens
+    // another: one session a round more than the provisioning connection's.
+    laravel::task::sleep(std::time::Duration::from_secs(1)).await;
+    let opened = sessions().await - before;
+    assert!(
+        opened <= ROUNDS + 2,
+        "{opened} sessions for {ROUNDS} runs: their locks were dropped, not ended"
+    );
     asker.disconnect();
     provisioning.drop().await;
 }
