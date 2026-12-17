@@ -447,3 +447,23 @@ async fn a_page_at_a_tenants_host_keeps_what_its_request_set_up(app: Application
         .assert_ok();
     acme.drop().await;
 }
+
+#[laravel::test(app = common::create)]
+async fn the_web_server_gets_no_certificate_for_another_spelling_of_a_tenants_host(app: Application) {
+    common::tenant_row("acme", TenantStatus::Active).await;
+    let asked = |name: &str| url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>();
+
+    for spelling in [
+        "\u{ff41}\u{ff43}\u{ff4d}\u{ff45}.central.test",
+        "acme\u{3002}central\u{3002}test",
+        "acme%2Ecentral.test",
+    ] {
+        assert_eq!(common::tls_asked(&app, &asked(spelling)).await, 404, "{spelling}");
+    }
+    app.get("/api/whoami")
+        .header("host", "acme%2Ecentral.test")
+        .await
+        .assert_status(404);
+    assert_eq!(common::tls_asked(&app, "ACME.CENTRAL.TEST.").await, 200);
+    assert_eq!(common::tls_asked(&app, "CENTRAL.TEST.").await, 200);
+}

@@ -112,7 +112,7 @@ async fn an_ipv6_address_is_a_host_of_the_applications_own() {
 }
 
 #[laravel::test]
-async fn a_domain_for_subdomains_with_a_trailing_dot_stops_the_boot_and_names_where_it_comes_from() {
+async fn a_domain_for_subdomains_with_a_port_or_a_trailing_dot_stops_the_boot_and_names_where_it_comes_from() {
     let from_app_url = common::configure_with(|| TenancyServiceProvider::new().central_hosts([common::CENTRAL]))
         .with_envs([("APP_URL", "http://example.test.")])
         .create()
@@ -126,6 +126,12 @@ async fn a_domain_for_subdomains_with_a_trailing_dot_stops_the_boot_and_names_wh
         .await
         .expect_err("a domain for subdomains with a trailing dot should stop the boot")
         .to_string();
+    let with_a_port = common::configure_with(|| TenancyServiceProvider::new().subdomains_of("example.test:8080"))
+        .create()
+        .boot()
+        .await
+        .expect_err("a domain for subdomains with a port should stop the boot")
+        .to_string();
 
     assert!(
         from_app_url.contains("subdomains `example.test.`, from `APP_URL`, has a port or a trailing dot"),
@@ -134,6 +140,10 @@ async fn a_domain_for_subdomains_with_a_trailing_dot_stops_the_boot_and_names_wh
     assert!(
         from_subdomains_of.contains("subdomains `example.test.`, from `subdomains_of`, has a port or a trailing dot"),
         "{from_subdomains_of}"
+    );
+    assert!(
+        with_a_port.contains("subdomains `example.test:8080`, from `subdomains_of`, has a port or a trailing dot"),
+        "{with_a_port}"
     );
 }
 

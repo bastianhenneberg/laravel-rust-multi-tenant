@@ -13,9 +13,9 @@ All notable changes to this crate are documented here. The format follows
   laravel-rust's own upgrade guide says so.
 - A domain ending in two dots is refused when added, instead of being saved without them; see "Changed". Domains
   saved before keep answering: no customer's domain was ever saved with a dot at its end.
-- An application doesn't boot when the domain in `subdomains_of`, or without it the host in `APP_URL`, ends with a
-  dot; drop the dot. A tenant made under it kept a subdomain with the dot, which no request reaches: drop the dot from
-  its `host` in `tenant_domains` too.
+- An application doesn't boot when the domain in `subdomains_of`, or without it the host in `APP_URL`, has a port or
+  ends with a dot; drop them. A tenant made under it kept a subdomain with them, such as `acme.example.com:8080`,
+  which no request reaches: drop them from its `host` in `tenant_domains` too.
 
 ### Changed
 
@@ -28,6 +28,11 @@ All notable changes to this crate are documented here. The format follows
 
 ### Fixed
 
+- Security: the web server gets no certificate at `tls-ask` for another spelling of a tenant's host, which no request
+  is answered at: one in full-width letters, with an ideographic full stop (`。`) or with an escaped dot (`%2E`).
+  `tls-ask` read such a name as the tenant's host, said yes to every one of them, which are many for each host, and
+  didn't count them towards its limit for a flood of names. It now says yes only to a name as a request's host has
+  it; any other is refused and counted. Since 0.1.0.
 - The web server gets no certificate for a host ending in two dots, such as `acme.example.com..`, at `tls-ask`, as no
   request to that host is answered either: both read a host with one rule, which drops only the dot that ends a fully
   qualified name. Before, `tls-ask` dropped every dot at the end and said yes to a host whose requests answer `404`.

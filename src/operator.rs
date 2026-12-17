@@ -12,11 +12,30 @@ use crate::{Tenant, current};
 /// ```no_run
 /// # mod user { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/doctests/user.rs")); }
 /// # use user::User;
-/// # mod audit {
-/// #     pub async fn note(_: &str, _: i64, _: &str, _: Option<String>, _: Option<String>) -> laravel::Result<()> {
-/// #         Ok(())
+/// # // Stands in for laravel-rust-audit, with its API, until it runs on laravel-rust 0.4.
+/// # mod laravel_rust_audit {
+/// #     pub struct Action(&'static str);
+/// #     impl Action {
+/// #         pub const fn new(name: &'static str) -> Self { Self(name) }
 /// #     }
+/// #     pub struct Subject;
+/// #     impl Subject {
+/// #         pub fn named(_: &str, _: impl Into<String>) -> Self { Self }
+/// #         pub fn labeled(self, _: impl Into<String>) -> Self { self }
+/// #     }
+/// #     pub struct Entry;
+/// #     impl Entry {
+/// #         pub fn on(self, _: impl Into<Subject>) -> Self { self }
+/// #         pub fn changed(self, _: &str, _: impl serde::Serialize, _: impl serde::Serialize) -> Self { self }
+/// #     }
+/// #     impl std::future::IntoFuture for Entry {
+/// #         type Output = laravel::Result<()>;
+/// #         type IntoFuture = std::future::Ready<laravel::Result<()>>;
+/// #         fn into_future(self) -> Self::IntoFuture { std::future::ready(Ok(())) }
+/// #     }
+/// #     pub fn audit(_: Action) -> Entry { Entry }
 /// # }
+/// use laravel_rust_audit::{Action, Subject, audit};
 /// use laravel_rust_multi_tenant::{TenantChange, TenantOperator};
 ///
 /// impl TenantOperator for User {
@@ -25,8 +44,10 @@ use crate::{Tenant, current};
 ///     }
 ///
 ///     async fn noted(&self, change: TenantChange) -> laravel::Result<()> {
-///         // The application's audit log, such as laravel-rust-audit's.
-///         audit::note(change.action.name(), change.tenant_id, &change.field, change.old, change.new).await
+///         audit(Action::new(change.action.name()))
+///             .on(Subject::named("tenant", change.tenant_id.to_string()).labeled(change.name))
+///             .changed(&change.field, change.old, change.new)
+///             .await
 ///     }
 /// }
 /// # fn main() {}

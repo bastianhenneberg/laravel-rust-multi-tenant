@@ -119,7 +119,15 @@ async fn tls_ask(request: &Request, settings: &Settings) -> laravel::Result<Resp
     }
     let asks = laravel::resolve::<TlsAsks>().await?;
     let second = laravel::now().timestamp().as_second();
-    let host = host_name(&asked);
+    // Only the spelling a request's host has: a name in Unicode or with an escaped dot reads as a tenant's host, but no
+    // request is ever answered at it.
+    let host = host_name(&asked).and_then(|host| {
+        if host == bare_host(&asked) {
+            Ok(host)
+        } else {
+            Err(crate::Refusal::HostName)
+        }
+    });
     if asks.is_flooded(second, settings.tls_asks_per_second) {
         let answers = match &host {
             Ok(host) => asks.answers(second, host).await?,
