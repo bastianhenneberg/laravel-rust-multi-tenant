@@ -420,7 +420,7 @@ impl TestTenant {
 }
 
 /// Drops the databases and roles of test runs that ended without dropping them, as a failed test does. Once per run;
-/// a run still going, on the same machine, keeps its own.
+/// a run still going, on the same machine, keeps its own: every name a test makes starts with `tenancy_test_<pid>_`.
 async fn sweep_leftovers(admin: &Connection) {
     static SWEPT: AtomicBool = AtomicBool::new(false);
     if SWEPT.swap(true, Ordering::Relaxed) {

@@ -307,7 +307,7 @@ async fn a_dump_never_sees_the_provisioning_connection(_app: Application) {
     let fake = bin.join("pg_dump");
     std::fs::write(&fake, script).unwrap();
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let central = format!("tenancy_test_dump{}_processes", std::process::id());
+    let central = format!("tenancy_test_{}_dump_processes", std::process::id());
 
     let holder = Process::new([
         std::env::current_exe().unwrap().into_os_string(),
