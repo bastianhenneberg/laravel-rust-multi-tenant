@@ -3,7 +3,11 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.4.0 – 2026-12-17
+
+A change made in the console is kept only together with its note. A request that names no host is for none of the
+application's own, a tenant's name holds only characters that are shown as text, the central database's name is read
+decoded, as the driver reads it, and a tenant's lock waits a moment for a holder that just ended.
 
 ### Upgrading
 
