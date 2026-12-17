@@ -418,6 +418,9 @@ impl Plan {
         if name.is_empty() || name.chars().count() > NAME_AT_MOST {
             return Ok(Err(Refused::new(Refusal::NameLength, name)));
         }
+        if !is_shown_as_it_is(name) {
+            return Ok(Err(Refused::new(Refusal::NameCharacters, name)));
+        }
         if let Some(admin) = &new.admin {
             if settings.setup_command.is_none() {
                 return Err(laravel::abort_with(
@@ -692,6 +695,15 @@ fn is_address(address: &str) -> bool {
         && !address.starts_with('-')
         && !address.chars().any(|c| c.is_whitespace() || c.is_control())
         && domain_ok
+}
+
+/// Whether `name` is one line a reader sees as it is: no control character, and none of the bidi embeddings, overrides
+/// and isolates that show a name as another. The direction marks and the joiners stay, as Arabic and Hebrew names
+/// and some scripts' words need them.
+fn is_shown_as_it_is(name: &str) -> bool {
+    !name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
 }
 
 /// The name of the central database, which names the tenants' databases.
@@ -1176,6 +1188,27 @@ mod tests {
                 database: "app".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn a_name_is_shown_as_it_is_without_controls_and_direction_overrides() {
+        for name in [
+            "Acme GmbH",
+            "\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{200F}Ltd",
+            "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{647}\u{645}",
+        ] {
+            assert!(is_shown_as_it_is(name), "{name}");
+        }
+        for name in [
+            "A\u{0}cme",
+            "Acme\tGmbH",
+            "Ac\nme",
+            "Acme\u{202E}HbmG",
+            "Acme\u{2066}x\u{2069}",
+            "\u{202A}Acme",
+        ] {
+            assert!(!is_shown_as_it_is(name), "{name:?}");
+        }
     }
 
     #[test]

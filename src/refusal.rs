@@ -40,6 +40,8 @@ pub enum Refusal {
     HostClaimed,
     /// The confirmation isn't the tenant's slug.
     Confirmation,
+    /// The name holds a control character, or one that shows it as another, such as a right-to-left override.
+    NameCharacters,
 }
 
 impl Refusal {
@@ -54,7 +56,7 @@ impl Refusal {
             | Self::SlugTooLong
             | Self::SlugTaken
             | Self::SlugHalfMade => "slug",
-            Self::NameLength => "name",
+            Self::NameLength | Self::NameCharacters => "name",
             Self::AdminAddress => "admin",
             Self::HostName
             | Self::HostAddress
@@ -78,6 +80,7 @@ impl Refusal {
             Self::SlugTaken => "tenants.refused.slug_taken",
             Self::SlugHalfMade => "tenants.refused.slug_half_made",
             Self::NameLength => "tenants.refused.name_length",
+            Self::NameCharacters => "tenants.refused.name_characters",
             Self::AdminAddress => "tenants.refused.admin_address",
             Self::HostName => "tenants.refused.host_name",
             Self::HostAddress => "tenants.refused.host_address",
@@ -108,6 +111,9 @@ impl Refusal {
                 "tenant `{value}` was left half made by a run that stopped: `tenants:discard {value}` removes it"
             ),
             Self::NameLength => "a tenant needs a name of 1 to 255 characters".to_owned(),
+            Self::NameCharacters => {
+                "a tenant's name can't hold control characters or ones that turn the direction of its text".to_owned()
+            }
             Self::AdminAddress => format!("`{value}` isn't an email address for the first administrator"),
             Self::HostName => format!("`{value}` is no host name, as in `shop.example.com`"),
             Self::HostAddress => format!("`{value}` is an IP address, not a host name"),

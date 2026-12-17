@@ -92,6 +92,8 @@ const en = {
     'tenants.refused.slug_taken': 'A tenant with this slug exists already.',
     'tenants.refused.slug_half_made': 'A failed making left a tenant with this slug: remove what is left of it first.',
     'tenants.refused.name_length': 'The name needs 1 to 255 characters.',
+    'tenants.refused.name_characters':
+        'The name can’t hold control characters or ones that turn the direction of the text.',
     'tenants.refused.admin_address': 'This isn’t an email address.',
     'tenants.refused.host_name': 'This is no host name, as in shop.example.com.',
     'tenants.refused.host_address': 'This is an IP address, not a host name.',
@@ -195,6 +197,8 @@ const de: Record<MessageKey, string> = {
     'tenants.refused.slug_half_made':
         'Ein fehlgeschlagenes Anlegen hat einen Mandanten mit diesem Kürzel hinterlassen: Entferne zuerst seine Reste.',
     'tenants.refused.name_length': 'Der Name braucht 1 bis 255 Zeichen.',
+    'tenants.refused.name_characters':
+        'Der Name darf keine Steuerzeichen enthalten und keine, die die Schreibrichtung umkehren.',
     'tenants.refused.admin_address': 'Das ist keine E-Mail-Adresse.',
     'tenants.refused.host_name': 'Das ist kein Hostname wie shop.example.com.',
     'tenants.refused.host_address': 'Das ist eine IP-Adresse, kein Hostname.',

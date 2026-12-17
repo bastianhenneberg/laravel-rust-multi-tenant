@@ -223,6 +223,16 @@ async fn invalid_arguments_are_named_by_their_field(app: Application) -> laravel
         ("tenant_suspend", json!({ "tenant": 0 }), "tenant"),
         ("tenant_create", json!({ "name": "Globex" }), "slug"),
         ("tenant_create", json!({ "slug": "admin", "name": "Admin" }), "slug"),
+        (
+            "tenant_create",
+            json!({ "slug": "globex", "name": "Glo\u{0}bex" }),
+            "name",
+        ),
+        (
+            "tenant_create",
+            json!({ "slug": "globex", "name": "Globex \u{202E}HbmG" }),
+            "name",
+        ),
         ("tenant_delete", json!({ "tenant": tenant }), "confirmation"),
         (
             "tenant_domain_add",

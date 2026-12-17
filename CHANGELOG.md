@@ -15,7 +15,14 @@ All notable changes to this crate are documented here. The format follows
   `db::transaction` of its own.
 - A request that names no host the framework takes (no `Host`, an empty or a broken one) answers `404`. The framework
   reads such a request as made to `localhost`, so with `localhost` among the application's own hosts it was served as
-  one of them. A request to `localhost` itself is served as before.
+  one of them. A request to `localhost` itself is served as before, and so are the requests a server makes to the
+  application's own port, such as `/up` and the web server's `tls-ask` at `127.0.0.1`.
+- A new tenant's name is refused when it holds a control character (a tab and a line break included) or one of the
+  bidi embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069), which show a name as another: the
+  form and the tool `tenant_create` answer with the field `name` and `tenants.refused.name_characters`, and
+  `create_queued` with `422`. The direction marks and the joiners stay allowed. Tenants made before keep their names.
+  `Refusal` has the new variant `NameCharacters`. Run `laravel multi-tenant:ui` for the new key's words, in English
+  and German; `assert_ui_current` fails until then.
 
 ### Security
 
@@ -29,6 +36,8 @@ All notable changes to this crate are documented here. The format follows
 - A request that names no valid host is no longer served as one to `localhost`, which may be one of the application's
   own hosts; see "Upgrading". A name looked up among the hosts that is no customer's domain, such as an address, is
   looked up as hosts are kept, without the dot that may end it.
+- A tenant's name holds no control character and no character that turns the direction of its text, which a mail or a
+  page would show as another name; a NUL in it answered `500`. See "Upgrading".
 
 ### Fixed
 
