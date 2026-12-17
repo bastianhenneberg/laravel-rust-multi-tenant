@@ -282,49 +282,69 @@ impl Action {
     /// What the tool does to `tenant`.
     async fn on<U: TenantOperator>(self, operator: &U, tenant: Tenant, input: Value) -> laravel::Result<Value> {
         match self {
-            Self::Show => answer(&operation::show(operator, tenant).await?),
+            Self::Show => answer(&Box::pin(operation::show(operator, tenant)).await?),
             Self::Suspend => {
-                operation::change_status(operator, &tenant, TenantStatus::Active, TenantStatus::Suspended).await?;
-                answer(&operation::show(operator, operation::find(tenant.id).await?).await?)
+                Box::pin(operation::change_status(
+                    operator,
+                    &tenant,
+                    TenantStatus::Active,
+                    TenantStatus::Suspended,
+                ))
+                .await?;
+                answer(&Box::pin(operation::show(operator, operation::find(tenant.id).await?)).await?)
             }
             Self::Activate => {
-                operation::change_status(operator, &tenant, TenantStatus::Suspended, TenantStatus::Active).await?;
-                answer(&operation::show(operator, operation::find(tenant.id).await?).await?)
+                Box::pin(operation::change_status(
+                    operator,
+                    &tenant,
+                    TenantStatus::Suspended,
+                    TenantStatus::Active,
+                ))
+                .await?;
+                answer(&Box::pin(operation::show(operator, operation::find(tenant.id).await?)).await?)
             }
             Self::Delete => {
                 let confirmed: Confirmed = arguments(input).await?;
-                operation::destroy(operator, &tenant, confirmed.confirmation.as_deref().unwrap_or_default())
-                    .await?
-                    .map_err(|refused| invalid(&refused))?;
+                Box::pin(operation::destroy(
+                    operator,
+                    &tenant,
+                    confirmed.confirmation.as_deref().unwrap_or_default(),
+                ))
+                .await?
+                .map_err(|refused| invalid(&refused))?;
                 answer(&json!({ "queued": true }))
             }
             Self::DomainAdd => {
                 let added: Host = arguments(input).await?;
-                let domain = operation::add_domain(operator, &tenant, added.host.as_deref().unwrap_or_default())
-                    .await?
-                    .map_err(|refused| invalid(&refused))?;
+                let domain = Box::pin(operation::add_domain(
+                    operator,
+                    &tenant,
+                    added.host.as_deref().unwrap_or_default(),
+                ))
+                .await?
+                .map_err(|refused| invalid(&refused))?;
                 answer(&operation::ShownDomain::of(domain))
             }
             Self::DomainRemove | Self::DomainPrimary | Self::DomainCheck => {
                 let chosen: Domain = arguments(input).await?;
                 let domain = operation::domain_of(&tenant, chosen.domain.unwrap_or_default()).await?;
                 match self {
-                    Self::DomainRemove => operation::remove_domain(operator, &tenant, &domain).await?,
-                    Self::DomainPrimary => operation::make_primary(operator, &tenant, &domain).await?,
-                    _ => operation::check_domain(&domain).await?,
+                    Self::DomainRemove => Box::pin(operation::remove_domain(operator, &tenant, &domain)).await?,
+                    Self::DomainPrimary => Box::pin(operation::make_primary(operator, &tenant, &domain)).await?,
+                    _ => Box::pin(operation::check_domain(&domain)).await?,
                 }
-                answer(&operation::show(operator, operation::find(tenant.id).await?).await?)
+                answer(&Box::pin(operation::show(operator, operation::find(tenant.id).await?)).await?)
             }
             Self::SettingChange => {
                 let changed: Setting = arguments(input).await?;
-                operation::change_setting(
+                Box::pin(operation::change_setting(
                     operator,
                     &tenant,
                     changed.setting.as_deref().unwrap_or_default(),
                     changed.value.as_deref().unwrap_or_default(),
-                )
+                ))
                 .await?;
-                answer(&operation::show(operator, operation::find(tenant.id).await?).await?)
+                answer(&Box::pin(operation::show(operator, operation::find(tenant.id).await?)).await?)
             }
             Self::List | Self::Create => Err(laravel::abort(404)),
         }
