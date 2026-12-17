@@ -50,6 +50,12 @@ pub fn saw_a_token(slug: &str) -> Option<bool> {
     SAW_A_TOKEN.lock().unwrap().as_ref()?.get(slug).copied()
 }
 
+/// A tenant whose settings say they weren't changed.
+pub const REFUSING: &str = "refusing";
+
+/// A tenant whose settings fail to be changed.
+pub const FAILING: &str = "failing";
+
 pub fn beta_of(slug: &str) -> bool {
     BETA.lock().unwrap().as_ref().is_some_and(|on| on.contains(slug))
 }
@@ -94,6 +100,10 @@ impl TenantOperator for User {
                 .insert(tenant.slug, saw);
         }
         let changed = match current() {
+            Some(tenant) if tenant.slug == REFUSING => false,
+            Some(tenant) if tenant.slug == FAILING => {
+                return Err(laravel::abort(500).context("the tenant's setting can't be set"));
+            }
             Some(tenant) if name == "beta" => {
                 let mut on = BETA.lock().unwrap();
                 let on = on.get_or_insert_with(HashSet::new);

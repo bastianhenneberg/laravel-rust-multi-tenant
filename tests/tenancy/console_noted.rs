@@ -9,7 +9,7 @@ use laravel::time::Timestamp;
 use laravel_rust_multi_tenant::TenantStatus;
 
 use crate::common::{TestTenant, tenant_row};
-use crate::console::{User, beta_of, create, custom_domain, json_client, noted, refuse_notes};
+use crate::console::{FAILING, REFUSING, User, beta_of, create, custom_domain, json_client, noted, refuse_notes};
 
 /// Every row of the central tables the console changes, as JSON, to compare before and after.
 async fn central_rows() -> Option<String> {
@@ -166,5 +166,27 @@ async fn a_setting_isnt_set_when_it_cant_be_noted(app: Application) -> laravel::
     .await;
     assert!(!beta_of("unnoted"));
     unnoted.drop().await;
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_settings_note_is_undone_when_the_setting_cant_be_set(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+
+    for (slug, status) in [(REFUSING, 422), (FAILING, 500)] {
+        let tenant = TestTenant::at(slug, &format!("{slug}.example.test"), true).await;
+
+        let answer = json_client(
+            app.put(format!("/admin/tenants/{}/settings/beta", tenant.tenant.id))
+                .acting_as(&ada)
+                .json(json!({ "value": "on" })),
+        )
+        .await;
+
+        assert_eq!(answer.status().as_u16(), status, "{slug}");
+        assert_eq!(noted().await, [], "{slug}");
+        assert!(!beta_of(slug), "{slug}");
+        tenant.drop().await;
+    }
     Ok(())
 }
