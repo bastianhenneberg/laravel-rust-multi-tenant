@@ -42,6 +42,30 @@ async fn the_applications_own_host_runs_as_nobody(app: Application) {
     acme.drop().await;
 }
 
+/// The application whose own hosts are its `APP_URL`'s and `localhost`.
+fn with_localhost_as_its_own() -> Application {
+    common::configure_with(|| {
+        laravel_rust_multi_tenant::TenancyServiceProvider::new().central_hosts([CENTRAL, "localhost"])
+    })
+    .refresh_database()
+    .create()
+}
+
+#[laravel::test(app = with_localhost_as_its_own)]
+async fn a_request_that_names_no_host_is_for_none_of_the_applications_own_even_when_localhost_is_one(app: Application) {
+    for host in ["", "evil example.test", "x:abc", "[central.test]"] {
+        app.get("/api/whoami").header("host", host).await.assert_status(404);
+    }
+
+    for host in ["localhost", "LOCALHOST:8000", "localhost."] {
+        app.get("/api/whoami")
+            .header("host", host)
+            .await
+            .assert_ok()
+            .assert_json(json!({ "tenant": null }));
+    }
+}
+
 #[laravel::test(app = common::create)]
 async fn an_unknown_or_unverified_host_answers_not_found(app: Application) {
     let pending = TestTenant::at("pending", "pending.example.test", false).await;

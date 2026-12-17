@@ -228,7 +228,7 @@ impl Tenant {
     ///
     /// When the central database can't be read.
     pub async fn domain(&self, host: &str) -> laravel::Result<Option<TenantDomain>> {
-        let (id, host) = (self.id, host_name(host).unwrap_or_else(|_| host.to_ascii_lowercase()));
+        let (id, host) = (self.id, looked_up(host));
         central(async move {
             TenantDomain::query()
                 .filter(TenantDomain::tenant_id.eq(id) & TenantDomain::host.eq(host))
@@ -247,7 +247,7 @@ impl TenantDomain {
     ///
     /// When the central database can't be read.
     pub async fn find_by_host(host: &str) -> laravel::Result<Option<Self>> {
-        let host = host_name(host).unwrap_or_else(|_| host.to_ascii_lowercase());
+        let host = looked_up(host);
         central(async move {
             Self::query()
                 .filter(Self::host.eq(host) & !Self::verified_at.is_null())
@@ -259,7 +259,7 @@ impl TenantDomain {
 
     /// Every tenant's row for this host: the proven one, or the claims not yet proven.
     pub(crate) async fn all_at(host: &str) -> laravel::Result<Vec<Self>> {
-        let host = host_name(host).unwrap_or_else(|_| host.to_ascii_lowercase());
+        let host = looked_up(host);
         central(async move {
             Self::query()
                 .filter(Self::host.eq(host))
@@ -685,6 +685,12 @@ pub(crate) fn bare_host(name: &str) -> String {
     name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
 }
 
+/// `name` as the hosts are looked up: as a request names the host, or, for a name no customer's domain can have, such
+/// as an address or `localhost`, as tenants' hosts are kept.
+fn looked_up(name: &str) -> String {
+    host_name(name).unwrap_or_else(|_| bare_host(name))
+}
+
 /// `name` as a request names the host: lowercase, a name outside ASCII in Punycode, without the dot that may end it; or
 /// why it is no host name a customer's domain can have.
 pub(crate) fn host_name(name: &str) -> Result<String, Refusal> {
@@ -731,6 +737,13 @@ mod tests {
     fn a_host_name_is_kept_as_a_request_names_it() {
         assert_eq!(host_name(" Kunde.DE. ").as_deref(), Ok("kunde.de"));
         assert_eq!(host_name("bücher.example").as_deref(), Ok("xn--bcher-kva.example"));
+    }
+
+    #[test]
+    fn a_name_no_customers_domain_can_have_is_looked_up_as_hosts_are_kept() {
+        assert_eq!(looked_up(" Shop.Kunde.DE. "), "shop.kunde.de");
+        assert_eq!(looked_up("LOCALHOST."), "localhost");
+        assert_eq!(looked_up(" 192.0.2.1 "), "192.0.2.1");
     }
 
     #[test]

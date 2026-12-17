@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use laravel::axum::extract::ConnectInfo;
+use laravel::axum::http::uri::Authority;
 use laravel::http::{Method, Middleware, Next, Redirect, Request, Response};
 
 use crate::connection::register;
@@ -35,7 +36,9 @@ impl Middleware for IdentifyTenant {
         if is_tls_ask(&request) {
             return tls_ask(&request, &settings).await;
         }
-        let host = bare_host(&request.host());
+        let Some(host) = named_host(&request) else {
+            return Err(laravel::abort(404).context("the request names no host"));
+        };
         if settings.is_central(&host) {
             return Ok(next.run(request).await);
         }
@@ -65,6 +68,31 @@ impl Middleware for IdentifyTenant {
         Ok(serve(&tenant, connection, next.run(request)).await)
     }
 }
+
+/// The host the request was made to, as the framework reads it; `None` when the request names no host the framework
+/// takes. The framework then reads `localhost`, which may be one of the application's own hosts: a request that names
+/// none is for no host of the application's.
+fn named_host(request: &Request) -> Option<String> {
+    let host = bare_host(&request.host());
+    if host != LOCALHOST {
+        return Some(host);
+    }
+    let forwarded = request
+        .header("x-forwarded-host")
+        .and_then(|hosts| hosts.split(',').next());
+    let named = [
+        forwarded,
+        request.header("host"),
+        request.uri().authority().map(Authority::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|authority| bare_host(authority.split(':').next().unwrap_or_default()) == LOCALHOST);
+    named.then_some(host)
+}
+
+/// The host the framework reads when a request names none it takes.
+const LOCALHOST: &str = "localhost";
 
 /// Whether the request is the web server's own question: made to [`TLS_ASK`] at a loopback address, from a loopback
 /// address, not passed on by a proxy. A web server passes a customer's host on to the application and adds forwarded

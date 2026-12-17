@@ -13,6 +13,9 @@ All notable changes to this crate are documented here. The format follows
   things that worked in it before now fail: a query from a task it starts with `task::spawn`, and, on PostgreSQL, a
   statement it lets fail and goes on after, which ends the whole transaction; wrap such a statement in a
   `db::transaction` of its own.
+- A request that names no host the framework takes (no `Host`, an empty or a broken one) answers `404`. The framework
+  reads such a request as made to `localhost`, so with `localhost` among the application's own hosts it was served as
+  one of them. A request to `localhost` itself is served as before.
 
 ### Security
 
@@ -23,6 +26,9 @@ All notable changes to this crate are documented here. The format follows
   commits. A setting lives in the tenant's database, which that transaction doesn't reach: it is noted first, and the
   note is undone when setting it fails; only a commit of the central database that fails after the setting was set
   leaves it without its note. The MCP tools already ran in the transaction of their call.
+- A request that names no valid host is no longer served as one to `localhost`, which may be one of the application's
+  own hosts; see "Upgrading". A name looked up among the hosts that is no customer's domain, such as an address, is
+  looked up as hosts are kept, without the dot that may end it.
 
 ### Fixed
 
