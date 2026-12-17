@@ -430,10 +430,12 @@ async fn schedule(
             } else {
                 minute + start_offset(index, count)
             };
-            while Timestamp::now() < starts_at {
-                if schedulers.tend(console, &shutdown).await.is_break() {
-                    return Ok(130);
-                }
+            if schedulers
+                .tend_until(console, &shutdown, |_| Timestamp::now() >= starts_at)
+                .await
+                .is_break()
+            {
+                return Ok(130);
             }
             if schedulers.runs.has(tenant.id) {
                 console.warn(format!(
@@ -445,18 +447,24 @@ async fn schedule(
             if schedulers.failures.is_waiting(tenant.id) {
                 continue;
             }
-            while schedulers.runs.len() >= processes.max(1) {
-                if schedulers.tend(console, &shutdown).await.is_break() {
-                    return Ok(130);
-                }
+            if schedulers
+                .tend_until(console, &shutdown, |schedulers| {
+                    schedulers.runs.len() < processes.max(1)
+                })
+                .await
+                .is_break()
+            {
+                return Ok(130);
             }
             schedulers.start(console, tenant, &settings, &arguments).await;
         }
         if once {
-            while !schedulers.runs.is_empty() {
-                if schedulers.tend(console, &shutdown).await.is_break() {
-                    return Ok(130);
-                }
+            if schedulers
+                .tend_until(console, &shutdown, |schedulers| schedulers.runs.is_empty())
+                .await
+                .is_break()
+            {
+                return Ok(130);
             }
             return Ok(0);
         }
@@ -464,10 +472,12 @@ async fn schedule(
         if Timestamp::now() >= next_minute {
             console.warn("The tenants' schedulers took more than a minute to start, so a minute was left out.");
         }
-        while Timestamp::now() < next_minute {
-            if schedulers.tend(console, &shutdown).await.is_break() {
-                return Ok(130);
-            }
+        if schedulers
+            .tend_until(console, &shutdown, |_| Timestamp::now() >= next_minute)
+            .await
+            .is_break()
+        {
+            return Ok(130);
         }
     }
 }
@@ -494,6 +504,19 @@ impl Schedulers {
             );
             self.failures.failed(id);
         }
+    }
+
+    /// Tends the schedulers until `done` says so; `Break`, after stopping the rest, once the command is asked to stop.
+    async fn tend_until(
+        &mut self,
+        console: &mut Console,
+        shutdown: &Shutdown,
+        mut done: impl FnMut(&Self) -> bool,
+    ) -> ControlFlow<()> {
+        while !done(self) {
+            self.tend(console, shutdown).await?;
+        }
+        ControlFlow::Continue(())
     }
 
     /// Takes in the schedulers that ended and waits a moment; `Break`, after stopping the rest, once the command is

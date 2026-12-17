@@ -11,9 +11,11 @@
 //! | F6 Trusted hosts decided at run time | [`trusted_hosts`] | the provider |
 //! | F7 Scoped key prefix for Redis stores | [`redis_prefix`] | the store checks |
 //! | F8 A fresh context for work in another database | [`own_context`] | [`run`](crate::run) |
+//! | F9 A scheduled command within a debug build's stack (#1278) | [`own_task`] | `tenants:domains:check` |
 
 pub(crate) mod migration_sets;
 pub(crate) mod own_context;
+pub(crate) mod own_task;
 pub(crate) mod redis_prefix;
 pub(crate) mod tenant_processes;
 pub(crate) mod trusted_hosts;
