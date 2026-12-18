@@ -1,8 +1,8 @@
 # Laravel Rust Multi-Tenant
 
-Mandanten für Anwendungen mit [Laravel for Rust](https://laravel.com/rust/docs): Jeder Mandant hat eine eigene PostgreSQL-Datenbank, und eine Anfrage läuft als der Mandant, dessen Host sie aufruft, unter einer Subdomain oder unter der eigenen Domain des Kunden.
-
 Dies ist ein Community-Paket. Es wird nicht von Laravel gebaut, gepflegt oder empfohlen. English: [README.md](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/README.md).
+
+Mandanten für Anwendungen mit [Laravel for Rust](https://laravel.com/rust/docs): Jeder Mandant hat eine eigene PostgreSQL-Datenbank, und eine Anfrage läuft als der Mandant, dessen Host sie aufruft, unter einer Subdomain oder unter der eigenen Domain des Kunden.
 
 **Frühe Version.** Dieses Paket ist jung, seine API kann sich bis 1.0 noch ändern. Die Versionen folgen semver: Eine Änderung, die bestehenden Code bricht, kommt mit einer neuen Minor-Version (0.x) und einem Eintrag in CHANGELOG.md. Sicherheitslücken bitte vertraulich melden, wie in [SECURITY.md](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/SECURITY.md) beschrieben.
 
