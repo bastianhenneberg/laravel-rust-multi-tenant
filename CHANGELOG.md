@@ -5,6 +5,11 @@ All notable changes to this crate are documented here. The format follows
 
 ## Unreleased
 
+### Documentation
+
+- The README says that the folder of deleted tenants' dumps belongs to the package, which sets it to `0700` on every
+  dump, and which files it writes and removes there.
+
 ### Fixed
 
 - A tenant's dump is written under a hidden name of its process (`.<slug>-<time>.<pid>.dump.tmp`) and gets its own
