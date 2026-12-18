@@ -7,6 +7,8 @@ All notable changes to this crate are documented here. The format follows
 
 ### Documentation
 
+- The 0.4.0 entry on a request that names no valid host is under "Fixed", not "Security": a client may name
+  `localhost` itself, so it guards no boundary.
 - The README says that the folder of deleted tenants' dumps belongs to the package, which sets it to `0700` on every
   dump, and which files it writes and removes there.
 
@@ -74,9 +76,6 @@ decoded, as the driver reads it, and a tenant's lock waits a moment for a holder
   commits. A setting lives in the tenant's database, which that transaction doesn't reach: it is noted first, and the
   note is undone when setting it fails; only a commit of the central database that fails after the setting was set
   leaves it without its note. The MCP tools already ran in the transaction of their call.
-- A request that names no valid host is no longer served as one to `localhost`, which may be one of the application's
-  own hosts; see "Upgrading". A name looked up among the hosts that is no customer's domain, such as an address, is
-  looked up as hosts are kept, without the dot that may end it.
 - A tenant's name holds only characters that are shown as text: none that turns the direction of its text, which a
   mail or a page would show as another name, none that breaks it into lines, and no tag characters, which carry text a
   reader doesn't see and a program reading the name does, and none a renderer shows as nothing, such as a Hangul
@@ -89,6 +88,10 @@ decoded, as the driver reads it, and a tenant's lock waits a moment for a holder
 
 ### Fixed
 
+- A request that names no valid host is no longer served as one to `localhost`, which may be one of the application's
+  own hosts; see "Upgrading". This is no boundary: a client that sends `Host: localhost` is served as before, so keep
+  `localhost` out of the application's own hosts in production. A name looked up among the hosts that is no customer's
+  domain, such as an address, is looked up as hosts are kept, without the dot that may end it.
 - Deleting a tenant again after a try that was stopped while it dropped the tenant's database goes on to the end. The
   server went on dropping the database; the next try still saw it, its dump found it gone, and the tenant stood
   suspended without a database. A dump that fails now asks once more whether the database is there.
