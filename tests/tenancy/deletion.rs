@@ -388,6 +388,80 @@ async fn a_database_an_earlier_try_was_still_dropping_is_deleted_without_a_dump(
     assert_eq!(deleted, "Ok(()) (0, 0)");
 }
 
+/// The `pg_dump` arguments' `--file`, as a script of [`delete_in_a_holder`] reads it.
+const DUMP_FILE: &str = "for argument; do [ \"$previous\" = --file ] && file=$argument; previous=$argument; done\n";
+
+#[laravel::test(app = common::create)]
+async fn a_dump_that_fails_halfway_never_has_a_dumps_name_and_leaves_nothing(_app: Application) {
+    let markers = Markers::new();
+    let marker = markers.file("listed");
+
+    // Writes half a dump, lists its folder, and fails.
+    let deleted = delete_in_a_holder(
+        &markers,
+        "halfway",
+        &format!(
+            "{DUMP_FILE}printf PGDMP > \"$file\"\nfolder=${{file%/*}}\n\
+             {{ echo \"$folder\"; ls -A \"$folder\"; }} > '{}'\nexit 1\n",
+            marker.display()
+        ),
+    )
+    .await;
+
+    assert!(deleted.contains("couldn't be dumped"), "{deleted}");
+    let listed = std::fs::read_to_string(&marker).unwrap();
+    let (folder, names) = listed.split_once('\n').unwrap();
+    let names: Vec<&str> = names.lines().collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(
+        names[0]
+            .strip_suffix(".dump.tmp")
+            .is_some_and(|stem| stem.starts_with(".leak-")),
+        "{names:?}"
+    );
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0, "the half dump is gone");
+}
+
+#[laravel::test(app = common::create)]
+async fn a_dump_made_in_the_same_second_keeps_the_one_before(_app: Application) {
+    let markers = Markers::new();
+    let marker = markers.file("folder");
+
+    // Another dump of the slug got this second's name first; then the real one runs.
+    let deleted = delete_in_a_holder(
+        &markers,
+        "second",
+        &format!(
+            "{DUMP_FILE}real=$1; shift\nfolder=${{file%/*}}; name=${{file##*/.}}\n\
+             printf earlier > \"$folder/${{name%%.*}}.dump\"\necho \"$folder\" > '{}'\nexec \"$real\" \"$@\"\n",
+            marker.display()
+        ),
+    )
+    .await;
+
+    assert_eq!(deleted, "Ok(()) (0, 0)");
+    let folder = std::fs::read_to_string(&marker).unwrap();
+    let mut dumps: Vec<(String, Vec<u8>)> = std::fs::read_dir(folder.trim())
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().into_string().unwrap(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    dumps.sort_by_key(|(name, _)| name.len());
+    let names: Vec<&str> = dumps.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    let (earlier, later) = (&dumps[0], &dumps[1]);
+    let stem = earlier.0.strip_suffix(".dump").unwrap();
+    assert!(stem.starts_with("leak-"), "{stem}");
+    assert_eq!(earlier.1, b"earlier");
+    assert_eq!(later.0, format!("{stem}-2.dump"));
+    assert!(later.1.starts_with(b"PGDMP"), "pg_dump's custom format");
+}
+
 /// What [`a_process_that_holds_the_provisioning_connection_keeps_it_from_its_children`] runs in a program of its own:
 /// a child it starts, as the same user, tries to read its environment. Does nothing in a test run.
 #[laravel::test(app = common::create)]

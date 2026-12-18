@@ -3,6 +3,15 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Fixed
+
+- A tenant's dump is written under a hidden name of its process (`.<slug>-<time>.<pid>.dump.tmp`) and gets its own
+  name only once it is whole: a `pg_dump` that fails or is stopped halfway no longer leaves half a dump under a dump's
+  name. A second dump of the same slug in the same second is named `<slug>-<time>-2.dump`; before, it overwrote the
+  first, or, when it failed, removed it.
+
 ## 0.4.0 – 2026-12-17
 
 A change made in the console is kept only together with its note. A request that names no host is for none of the

@@ -26,6 +26,9 @@ const DUMP_PARAMETERS: [&str; 5] = ["host", "port", "sslmode", "sslrootcert", "a
 /// certificates, and the language of its messages.
 const DUMP_ENVIRONMENT: [&str; 5] = ["PATH", "HOME", "LANG", "LC_ALL", "LC_MESSAGES"];
 
+/// How many dumps of one slug a second may make before the next is refused.
+const DUMPS_A_SECOND: u32 = 100;
+
 /// Deletes a suspended tenant: dumps its database into the folder of
 /// [`keep_deleted_in`](crate::TenancyServiceProvider::keep_deleted_in), then drops the database and its role, then its
 /// rows. `confirmation` is its slug again.
@@ -218,6 +221,9 @@ async fn drop_all(provisioner: &Provisioner, tenant: &Tenant) -> Result<(), Stri
 /// reads; the file, or why it failed. The role's password reaches `pg_dump` in its environment, never its arguments,
 /// and of the application's environment only what [`DUMP_ENVIRONMENT`] names: the provisioning connection, which the
 /// process that deletes has, stays out of `pg_dump`'s, which any process of the same user could read.
+///
+/// `pg_dump` writes under a hidden name of this process's; only a whole dump gets its own name, and never one a dump
+/// already has.
 async fn dump(tenant: &Tenant, settings: &Settings) -> Result<PathBuf, String> {
     let Source::Url(url) = connection::config_for(tenant, settings)
         .map_err(|error| error.to_string())?
@@ -228,17 +234,14 @@ async fn dump(tenant: &Tenant, settings: &Settings) -> Result<PathBuf, String> {
     let address = dump_address(&url)?;
     let folder = &settings.deleted_dumps;
     private_folder(folder).map_err(|error| format!("the folder {} couldn't be made: {error}", folder.display()))?;
-    let file = folder.join(format!(
-        "{}-{}.dump",
-        tenant.slug,
-        laravel::now().format("%Y%m%d-%H%M%S")
-    ));
+    let stem = format!("{}-{}", tenant.slug, laravel::now().format("%Y%m%d-%H%M%S"));
+    let partial = folder.join(format!(".{stem}.{}.dump.tmp", std::process::id()));
     let arguments: [std::ffi::OsString; 7] = [
         "pg_dump".into(),
         "--format=custom".into(),
         "--no-password".into(),
         "--file".into(),
-        file.clone().into_os_string(),
+        partial.clone().into_os_string(),
         "--dbname".into(),
         address.into(),
     ];
@@ -252,20 +255,37 @@ async fn dump(tenant: &Tenant, settings: &Settings) -> Result<PathBuf, String> {
         .forever()
         .run()
         .await;
-    match result {
-        Ok(done) if done.successful() => {
-            private_file(&file).map_err(|error| format!("the dump {} couldn't be closed: {error}", file.display()))?;
-            Ok(file)
-        }
-        Ok(done) => {
-            let _ = std::fs::remove_file(&file);
-            Err(format!("pg_dump failed: {}", done.error_output().trim()))
-        }
-        Err(error) => {
-            let _ = std::fs::remove_file(&file);
-            Err(format!("pg_dump couldn't run: {error}"))
+    let placed = match result {
+        Ok(done) if done.successful() => private_file(&partial)
+            .and_then(|()| place(&partial, folder, &stem))
+            .map_err(|error| format!("the dump {} couldn't be closed: {error}", partial.display())),
+        Ok(done) => Err(format!("pg_dump failed: {}", done.error_output().trim())),
+        Err(error) => Err(format!("pg_dump couldn't run: {error}")),
+    };
+    let _ = std::fs::remove_file(&partial);
+    placed
+}
+
+/// Gives the whole dump at `partial` the first free name of `{stem}.dump`, `{stem}-2.dump`, …: a link to a name that
+/// is taken fails, so a dump made in the same second keeps its file.
+fn place(partial: &Path, folder: &Path, stem: &str) -> std::io::Result<PathBuf> {
+    for number in 1..=DUMPS_A_SECOND {
+        let name = if number == 1 {
+            format!("{stem}.dump")
+        } else {
+            format!("{stem}-{number}.dump")
+        };
+        let file = folder.join(name);
+        match std::fs::hard_link(partial, &file) {
+            Ok(()) => return Ok(file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
     }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("{DUMPS_A_SECOND} dumps named {stem} are there already"),
+    ))
 }
 
 /// The tenant's URL as `pg_dump` reads it: without its password, and of its query only what `pg_dump` reads too.
