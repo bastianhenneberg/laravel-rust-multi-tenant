@@ -23,8 +23,10 @@ include = [
     "/CHANGELOG.md",
 ]
 
-# Tenants keep their own PostgreSQL databases; docs.rs gets the driver an application picks.
+# Tenants keep their own PostgreSQL databases; docs.rs gets the driver an application picks, and the console's pages and
+# MCP tools with every other feature.
 [package.metadata.docs.rs]
+all-features = true
 features = ["laravel-rust/database-postgres"]
 
 # The migrations are loaded by `laravel::db::migrations!` from their folders, not through `mod` lines.

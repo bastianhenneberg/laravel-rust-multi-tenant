@@ -7,6 +7,7 @@ All notable changes to this crate are documented here. The format follows
 
 ### Documentation
 
+- docs.rs documents every feature, so the console's pages (`ui`) and MCP tools (`mcp`) are there too.
 - The 0.4.0 entry on a request that names no valid host is under "Fixed", not "Security": a client may name
   `localhost` itself, so it guards no boundary.
 - The README says that the folder of deleted tenants' dumps belongs to the package, which sets it to `0700` on every
