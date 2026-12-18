@@ -74,12 +74,12 @@ ts-rs = { version = "12", optional = true }
 # The props of the pages as typed structs (MIT, ours, the companion of the framework's Inertia): `wayfinder:generate`
 # writes their TypeScript into the application. Only with the `ui` feature.
 laravel-rust-wayfinder = { version = "0.4.0", optional = true }
-# What the Laravel for Rust packages share (MIT, laravel-rust-support, with no dependency the framework doesn't bring):
+# What this author's packages share (MIT, laravel-rust-support, with no dependency the framework doesn't bring):
 # `laravel multi-tenant:ui` and `assert_ui_current`, as every package with pages. Only with the `ui` feature.
 laravel-rust-support = { version = "0.1.2", optional = true }
 # The sibling package for MCP (MIT): tokens, areas and the protocol, which the console's tools plug into rather than
 # speaking MCP themselves. Only with the `mcp` feature.
-laravel-rust-mcp-access = { version = "0.11.0", optional = true }
+laravel-rust-mcp-access = { version = "0.11.2", optional = true }
 
 [features]
 # The console's pages, which `laravel multi-tenant:ui` writes into the application.
