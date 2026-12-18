@@ -22,7 +22,8 @@ pub enum Refusal {
     SlugTaken,
     /// A run that stopped left a tenant of the slug half made.
     SlugHalfMade,
-    /// The name is empty or longer than 255 characters.
+    /// The name is empty, looks empty, as one of only white space and braille pattern blanks (U+2800) does, or is
+    /// longer than 255 characters.
     NameLength,
     /// The first administrator's address is no email address.
     AdminAddress,

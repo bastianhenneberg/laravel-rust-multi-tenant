@@ -475,7 +475,7 @@ impl Plan {
             return Ok(Err(Refused::new(fault, slug)));
         }
         let name = new.name.trim();
-        if name.is_empty() || name.chars().count() > NAME_AT_MOST {
+        if looks_empty(name) || name.chars().count() > NAME_AT_MOST {
             return Ok(Err(Refused::new(Refusal::NameLength, name)));
         }
         if !is_shown_as_it_is(name) {
@@ -753,6 +753,12 @@ fn is_address(address: &str) -> bool {
         && domain_ok
 }
 
+/// Whether `name` shows as nothing but blank space: it is empty, or holds only white space and the braille pattern blank,
+/// a symbol with no dots that a reader can't tell from a space.
+fn looks_empty(name: &str) -> bool {
+    name.chars().all(|c| c.is_whitespace() || c == BRAILLE_PATTERN_BLANK)
+}
+
 /// Whether `name` is one line a reader sees as it is. None of its characters is one that isn't shown as text: one of
 /// the Unicode categories control (Cc), format (Cf), private use (Co), surrogate (Cs), line and paragraph separator (Zl,
 /// Zp), a default ignorable code point, which a renderer shows as nothing, such as the Hangul fillers, the combining
@@ -814,6 +820,9 @@ fn is_formatting(c: char) -> bool {
 /// The joiners, which keep two characters from joining, or join them, as Persian and Indic words and emoji need.
 const ZERO_WIDTH_NON_JOINER: char = '\u{200C}';
 const ZERO_WIDTH_JOINER: char = '\u{200D}';
+
+/// A braille cell with no dots: a symbol, shown as a blank as wide as a letter.
+const BRAILLE_PATTERN_BLANK: char = '\u{2800}';
 
 /// The selectors that show the character before them as text or as an emoji.
 const TEXT_PRESENTATION: char = '\u{FE0E}';
@@ -1302,6 +1311,16 @@ mod tests {
                 database: "app".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn a_name_of_blanks_looks_empty_and_one_with_a_blank_between_letters_doesnt() {
+        for name in ["", " ", "\u{2800}", "\u{2800} \u{2800}", "\u{3000}\u{2800}"] {
+            assert!(looks_empty(name), "{name:?}");
+        }
+        for name in ["Acme", "Acme\u{2800}GmbH", "\u{2800}A", "\u{2801}"] {
+            assert!(!looks_empty(name), "{name:?}");
+        }
     }
 
     #[test]
