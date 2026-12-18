@@ -11,6 +11,9 @@ All notable changes to this crate are documented here. The format follows
   name only once it is whole: a `pg_dump` that fails or is stopped halfway no longer leaves half a dump under a dump's
   name. A second dump of the same slug in the same second is named `<slug>-<time>-2.dump`; before, it overwrote the
   first, or, when it failed, removed it.
+- A relative folder given to `keep_deleted_in` is under the application's base path (`APP_BASE_PATH`), as `storage`
+  is. Before, it was under the folder the process started in, which a worker under a process manager may not share
+  with the application.
 
 ## 0.4.0 – 2026-12-17
 

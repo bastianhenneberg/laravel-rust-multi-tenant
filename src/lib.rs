@@ -174,7 +174,8 @@ impl TenancyServiceProvider {
     }
 
     /// The folder a deleted tenant's database is dumped to before it is dropped, instead of
-    /// `storage/app/tenants/deleted`: one the application's user may write, kept as long as the dumps should be.
+    /// `storage/app/tenants/deleted`: one the application's user may write, kept as long as the dumps should be. A
+    /// relative folder is under the application's base path (`APP_BASE_PATH`), as `storage` is.
     #[must_use]
     pub fn keep_deleted_in(mut self, folder: impl Into<PathBuf>) -> Self {
         self.deleted_dumps = Some(folder.into());
@@ -217,10 +218,10 @@ impl TenancyServiceProvider {
             tls_asks_per_second: self
                 .tls_asks_per_second
                 .unwrap_or(Settings::default().tls_asks_per_second),
-            deleted_dumps: self
-                .deleted_dumps
-                .clone()
-                .unwrap_or_else(|| config.app.storage_path("app/tenants/deleted")),
+            deleted_dumps: self.deleted_dumps.as_ref().map_or_else(
+                || config.app.storage_path("app/tenants/deleted"),
+                |folder| config.app.base_path.join(folder),
+            ),
         }
     }
 

@@ -210,6 +210,19 @@ pub fn with_deleting_heard_by(listen: fn(&mut laravel::event::Dispatcher)) -> Ap
         .create()
 }
 
+/// [`with_provisioning`] whose deleted tenants are dumped into `dumps` under [`base_path`], named relative to it.
+pub fn with_deleting_relative() -> Application {
+    std::fs::create_dir_all(base_path()).unwrap();
+    processes_app("", |provider| provisioning(provider).keep_deleted_in("dumps"))
+        .with_env("APP_BASE_PATH", base_path().to_string_lossy().into_owned())
+        .create()
+}
+
+/// The base path of [`with_deleting_relative`]'s application, one for each test program.
+pub fn base_path() -> PathBuf {
+    std::env::temp_dir().join(format!("tenancy-test-{}-base", std::process::id()))
+}
+
 /// The folder the tenants of [`with_deleting`] are dumped into, one for each test program.
 pub fn dumps() -> PathBuf {
     std::env::temp_dir().join(format!("tenancy-test-{}-dumps", std::process::id()))

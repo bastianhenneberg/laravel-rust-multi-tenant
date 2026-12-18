@@ -81,6 +81,24 @@ async fn a_suspended_tenant_is_dumped_then_dropped_with_its_role_and_rows(app: A
     provisioning.drop().await;
 }
 
+#[laravel::test(app = common::with_deleting_relative)]
+async fn a_relative_folder_for_dumps_is_under_the_applications_base_path(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    suspended(&app, "based").await;
+
+    laravel_rust_multi_tenant::delete("based", "based").await.unwrap();
+
+    let folder = common::base_path().join("dumps");
+    let names: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    std::fs::remove_dir_all(common::base_path()).unwrap();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(names[0].starts_with("based-"), "{names:?}");
+    provisioning.drop().await;
+}
+
 #[laravel::test(app = common::with_deleting)]
 async fn an_active_tenant_or_a_wrong_confirmation_deletes_nothing(app: Application) {
     let events = event::fake();
