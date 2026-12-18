@@ -5,6 +5,15 @@ All notable changes to this crate are documented here. The format follows
 
 ## 0.4.2 – 2026-12-18
 
+### Documentation
+
+- The README is short: what the package does, a quick start, when to take laravel-tenanted instead and its status,
+  with a note at the top that this is a community package, not made by Laravel. The reference moved to the guide on
+  docs.rs (`docs/guide.md`, the crate documentation), whose examples compile as doctests.
+- The crate metadata says it is a community package.
+- The quick start first names what the package needs, with Laravel for Rust 0.4 and Rust 1.99, and its steps run in
+  the order shown.
+
 ### Security
 
 - Requires `laravel-rust-mcp-access` 0.11.2 or newer, with its fixes that keep secrets out of the MCP log. This
