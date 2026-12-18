@@ -3,7 +3,11 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.4.1 – 2026-12-18
+
+A tenant's dump gets its name only once it is whole, and never one another dump has. Deleting a tenant from the console
+decides on its row as it is once the change holds it, a setting changed through MCP keeps its note when its call runs
+again, and a name of only braille blanks is refused as empty.
 
 ### Documentation
 
