@@ -1,6 +1,15 @@
 //! Tenants for Laravel for Rust applications: one PostgreSQL database per tenant, found by the host a request is made
 //! to.
 //!
+//! This is a community package. It is not made, maintained or endorsed by Laravel.
+//!
+//! Early and moving with Laravel for Rust (0.x). A minor version can break your code; every break is listed in the
+//! [CHANGELOG] with the steps to upgrade. Security fixes go to the latest minor version: report a vulnerability
+//! privately as described in [SECURITY.md].
+//!
+//! [CHANGELOG]: https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/CHANGELOG.md
+//! [SECURITY.md]: https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/SECURITY.md
+//!
 //! The application keeps its own database for what is about all tenants: the `tenants` and `tenant_domains` tables, and
 //! its own pages under its own hosts. Each tenant has a database of its own on the same server, with a role that no
 //! other tenant shares and that opens no other tenant's database. A request to one of a tenant's verified hosts runs as
@@ -15,6 +24,10 @@
 //!     providers.add(TenancyServiceProvider::new().central_hosts(["admin.example.com"]));
 //! });
 //! ```
+//!
+//! The sections below set tenants up step by step and then say how they run, in detail.
+//!
+#![doc = include_str!("../docs/guide.md")]
 #![warn(
     missing_docs,
     missing_debug_implementations,
@@ -373,7 +386,7 @@ pub fn routes<U: TenantOperator>(route: &mut Router) {
         });
 }
 
-// The README's examples need an application, so they compile without running.
+// The README's example needs an application, so it compiles without running.
 #[doc = include_str!("../docs/readme-examples.md")]
 #[cfg(doctest)]
 struct ReadmeExamples;

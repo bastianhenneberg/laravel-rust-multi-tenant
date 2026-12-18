@@ -3,7 +3,7 @@ name = "laravel-rust-multi-tenant"
 version = "0.4.1"
 edition = "2024"
 rust-version = "1.99"
-description = "Tenants for Laravel for Rust applications: one PostgreSQL database per tenant, found by the host a request is made to."
+description = "Tenants for Laravel for Rust applications: one PostgreSQL database and role per tenant, found by the host a request is made to. Community package, not by Laravel."
 license = "MIT"
 repository = "https://github.com/bastianhenneberg/laravel-rust-multi-tenant"
 documentation = "https://docs.rs/laravel-rust-multi-tenant"
@@ -17,6 +17,7 @@ include = [
     "/build.rs",
     "/Cargo.toml",
     "/README.md",
+    "/docs/guide.md",
     "/docs/readme-examples.md",
     "/docs/doctests/**",
     "/LICENSE",
