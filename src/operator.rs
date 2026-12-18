@@ -65,7 +65,8 @@ pub trait TenantOperator: Authenticatable<Id = i64> + Send + Sync + 'static {
     /// undone with the change, and an error undoes the change, which the caller sees as that error. A setting lives in
     /// the tenant's database, which that transaction doesn't reach: it is noted first, and the note is undone when
     /// setting it fails. Only when the central database fails to commit after the setting was set does the setting
-    /// stay without its note.
+    /// stay without its note; a call that runs again then sets and notes it again, so a setting is noted on every
+    /// change asked for, also one to the value it has.
     ///
     /// The transaction holds the tenant's rows while it runs, so it stays short: no mail, no HTTP call. Work that has
     /// to follow the change goes into a job or `db::after_commit`, which wait for the commit. Its own `db::transaction`

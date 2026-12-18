@@ -58,6 +58,13 @@ pub const REFUSING: &str = "refusing";
 /// A tenant whose settings fail to be changed.
 pub const FAILING: &str = "failing";
 
+/// A tenant whose first setting changed ends its call for a conflict with another, as a commit after it can.
+#[cfg(feature = "mcp")]
+pub const CONFLICTING: &str = "conflicting";
+
+#[cfg(feature = "mcp")]
+static CONFLICTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn beta_of(slug: &str) -> bool {
     BETA.lock().unwrap().as_ref().is_some_and(|on| on.contains(slug))
 }
@@ -107,12 +114,21 @@ impl TenantOperator for User {
                 return Err(laravel::abort(500).context("the tenant's setting can't be set"));
             }
             Some(tenant) if name == "beta" => {
-                let mut on = BETA.lock().unwrap();
-                let on = on.get_or_insert_with(HashSet::new);
-                if value == "on" {
-                    on.insert(tenant.slug);
-                } else {
-                    on.remove(&tenant.slug);
+                let slug = tenant.slug;
+                {
+                    let mut on = BETA.lock().unwrap();
+                    let on = on.get_or_insert_with(HashSet::new);
+                    if value == "on" {
+                        on.insert(slug.clone());
+                    } else {
+                        on.remove(&slug);
+                    }
+                }
+                #[cfg(feature = "mcp")]
+                if slug == CONFLICTING && !CONFLICTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    db::query!("DO $$ BEGIN RAISE EXCEPTION 'a conflict with another' USING ERRCODE = '40001'; END $$")
+                        .unprepared()
+                        .await?;
                 }
                 true
             }

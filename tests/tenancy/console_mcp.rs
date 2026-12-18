@@ -14,7 +14,7 @@ use laravel_rust_multi_tenant::{DeleteTenant, ProvisionTenant, Tenant, TenantSta
 use serde_json::Value;
 
 use crate::common::{TestTenant, tenant_row};
-use crate::console::{self, User, beta_of, noted, saw_a_token, status_of};
+use crate::console::{self, CONFLICTING, User, beta_of, noted, saw_a_token, status_of};
 
 const NOT_FOUND: &str = "[mcp-access.not_found] Not found.";
 
@@ -461,6 +461,41 @@ async fn the_tools_add_domains_and_set_settings_as_the_pages_do(app: Application
     let actions: Vec<_> = noted().await.into_iter().map(|(action, ..)| action).collect();
     assert_eq!(actions, ["tenants.domain_added", "tenants.setting_changed"]);
     initech_tenant.drop().await;
+    Ok(())
+}
+
+/// The setting lives in the tenant's database, which the call's transaction doesn't reach: a call that runs again after
+/// its tenant's setting was set still notes it.
+#[laravel::test(app = create)]
+async fn a_setting_set_before_its_call_ran_again_is_still_noted(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let token = token(&ada).await?;
+    let conflicting = TestTenant::at(CONFLICTING, "conflicting.example.test", true).await;
+
+    let changed = call(
+        &app,
+        &token,
+        "tenant_setting_change",
+        json!({ "tenant": conflicting.tenant.id, "setting": "beta", "value": "on" }),
+    )
+    .await;
+
+    assert_eq!(changed["isError"], json!(false), "{changed}");
+    assert!(beta_of(CONFLICTING));
+    let notes: Vec<_> = noted()
+        .await
+        .into_iter()
+        .map(|(action, field, _, new)| (action, field, new))
+        .collect();
+    assert_eq!(
+        notes,
+        [(
+            "tenants.setting_changed".to_owned(),
+            "beta".to_owned(),
+            Some("on".to_owned())
+        )]
+    );
+    conflicting.drop().await;
     Ok(())
 }
 

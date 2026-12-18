@@ -26,6 +26,10 @@ All notable changes to this crate are documented here. The format follows
   is once the change holds it, not on the tenant read before. A failed making that another run finished meanwhile was
   discarded on the old status, and noted so, while the job that discards found nothing to do: the note named a change
   that didn't happen. It now answers `422`, as for an active tenant, and notes nothing.
+- A tenant's setting changed through the MCP tool is noted also when the call runs again after a conflict. The setting
+  lives in the tenant's database, which the call's transaction doesn't reach: the second run found the value the first
+  had set, whose note was undone, and left it without one. A setting is now set and noted on every change asked for,
+  also one to the value it has; the console's pages ask only for changes.
 
 ## 0.4.0 – 2026-12-17
 

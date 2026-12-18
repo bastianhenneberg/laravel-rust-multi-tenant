@@ -434,7 +434,8 @@ pub(crate) async fn check_domain(domain: &TenantDomain) -> laravel::Result<()> {
 /// Sets one of the tenant's settings, in its scope; `422` when it has no such setting or choice.
 ///
 /// The setting lives in the tenant's database, which no transaction on the central connection reaches: it is noted
-/// first, and the note is undone when setting it fails.
+/// first, and the note is undone when setting it fails. It is set and noted even when it has the value already: a call
+/// that runs again, as an MCP tool's after a conflict, finds the value its first run set, whose note was undone.
 pub(crate) async fn change_setting<U: TenantOperator>(
     operator: &U,
     tenant: &Tenant,
@@ -446,9 +447,6 @@ pub(crate) async fn change_setting<U: TenantOperator>(
         .iter()
         .find(|setting| setting.name == name && setting.choices.iter().any(|choice| choice.value == value))
         .ok_or_else(|| laravel::abort(422))?;
-    if setting.value == value {
-        return Ok(());
-    }
     noting(async {
         operator
             .noted(TenantChange::of(
