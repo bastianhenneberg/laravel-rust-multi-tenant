@@ -103,8 +103,8 @@ pub(crate) fn central_fault(central: &Source) -> Option<String> {
                 .find(|(name, _)| !KEPT_PARAMETERS.contains(&name.as_ref()))
                 .map(|(name, _)| {
                     format!(
-                        "the default connection's URL names `{name}` in its query, which would override a tenant's role \
-                         or database; only {} may be there",
+                        "the default connection's URL names `{name}` in its query, which would override a tenant's \
+                         role or database; only {} may be there",
                         KEPT_PARAMETERS.join(", ")
                     )
                 })

@@ -114,8 +114,8 @@ impl Refusal {
             ),
             Self::NameLength => "a tenant needs a name of 1 to 255 characters".to_owned(),
             Self::NameCharacters => {
-                "a tenant's name can't hold characters that aren't shown as text, such as controls, line breaks or ones \
-                 that turn the direction of the text"
+                "a tenant's name can't hold characters that aren't shown as text, such as controls, line breaks or \
+                 ones that turn the direction of the text"
                     .to_owned()
             }
             Self::AdminAddress => format!("`{value}` isn't an email address for the first administrator"),

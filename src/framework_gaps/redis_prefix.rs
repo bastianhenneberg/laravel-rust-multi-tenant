@@ -8,7 +8,7 @@
 /// Why a store on Redis is refused, for the fault that keeps the application from starting.
 pub(crate) fn refused(store: &str) -> String {
     format!(
-        "{store} is on Redis, whose keys all tenants would share; with tenants it has to be on the database (laravel-rust \
-         has no key prefix per tenant yet)"
+        "{store} is on Redis, whose keys all tenants would share; with tenants it has to be on the database \
+         (laravel-rust has no key prefix per tenant yet)"
     )
 }

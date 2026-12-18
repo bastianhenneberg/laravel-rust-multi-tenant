@@ -324,9 +324,9 @@ pub async fn discard(slug: &str) -> laravel::Result<()> {
 /// it ends with the transaction, or with the connection when its process is killed. `None` while another holds it.
 ///
 /// A lock whose holder ended is free only once the server notices its connection closed, a moment later: a process
-/// that was killed ends its lock so, and so does one only dropped on a way that refuses or fails. Every taking of a lock
-/// asks again for up to [`LOCK_WAIT`], so a caller right after such an end finds the tenant free; one that is being made
-/// or deleted holds its lock far longer.
+/// that was killed ends its lock so, and so does one only dropped on a way that refuses or fails. Every taking of a
+/// lock asks again for up to [`LOCK_WAIT`], so a caller right after such an end finds the tenant free; one that is
+/// being made or deleted holds its lock far longer.
 async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Lock>> {
     let mut transaction = db::connection(&settings.central)?.begin().await?;
     let key = literal(&format!("laravel-rust-multi-tenant {name}"));
@@ -753,17 +753,17 @@ fn is_address(address: &str) -> bool {
         && domain_ok
 }
 
-/// Whether `name` shows as nothing but blank space: it is empty, or holds only white space and the braille pattern blank,
-/// a symbol with no dots that a reader can't tell from a space.
+/// Whether `name` shows as nothing but blank space: it is empty, or holds only white space and the braille pattern
+/// blank, a symbol with no dots that a reader can't tell from a space.
 fn looks_empty(name: &str) -> bool {
     name.chars().all(|c| c.is_whitespace() || c == BRAILLE_PATTERN_BLANK)
 }
 
 /// Whether `name` is one line a reader sees as it is. None of its characters is one that isn't shown as text: one of
-/// the Unicode categories control (Cc), format (Cf), private use (Co), surrogate (Cs), line and paragraph separator (Zl,
-/// Zp), a default ignorable code point, which a renderer shows as nothing, such as the Hangul fillers, the combining
-/// grapheme joiner and the variation selectors, or a noncharacter. The zero-width space, the byte order mark, the bidi
-/// controls and marks and the tag characters are among them.
+/// the Unicode categories control (Cc), format (Cf), private use (Co), surrogate (Cs), line and paragraph separator
+/// (Zl, Zp), a default ignorable code point, which a renderer shows as nothing, such as the Hangul fillers, the
+/// combining grapheme joiner and the variation selectors, or a noncharacter. The zero-width space, the byte order mark,
+/// the bidi controls and marks and the tag characters are among them.
 ///
 /// Three uses stay, where the character only changes how the characters around it are shown. The two joiners stand
 /// between two characters that are shown: Persian and Indic words and emoji sequences such as a family need them. The
