@@ -23,7 +23,7 @@ use crate::TenantStatus;
 use crate::operation::{self, NewTenantInput, TenantFilter};
 #[cfg(feature = "ui")]
 use crate::operation::{Listed, Shown, Understood};
-use crate::operator::{TenantOperator, allowed, is_central};
+use crate::operator::{TenantAction, TenantOperator, allowed, is_central};
 use crate::refusal::Refused;
 
 /// Answers `404` at a tenant's host and in a tenant's process before anything else runs, so that not even the login is
@@ -233,16 +233,17 @@ pub async fn destroy<U: TenantOperator>(
 ) -> laravel::Result<Response> {
     let tenant = operation::find(id).await?;
     let (input, request) = input.into_parts();
-    let message = if tenant.status == TenantStatus::Provisioning {
-        "tenants.toasts.discarding"
-    } else {
-        "tenants.toasts.deleting"
-    };
-    match operation::destroy(&*operator, &tenant, input.confirmation.as_deref().unwrap_or_default()).await {
+    let action = match operation::destroy(&*operator, &tenant, input.confirmation.as_deref().unwrap_or_default()).await
+    {
         Ok(destroyed) => destroyed.map_err(|refused| invalid(&refused))?,
         Err(error) => return not_possible(error, &request),
-    }
+    };
     if wants_page(&request) {
+        let message = if action == TenantAction::Discarded {
+            "tenants.toasts.discarding"
+        } else {
+            "tenants.toasts.deleting"
+        };
         toast("success", message)?;
         return Ok(Redirect::to(route!(index::<U>)?).into_response());
     }

@@ -3,9 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use laravel::auth::{Authenticatable, RememberToken};
-use laravel::db::{self, values};
+use laravel::db::{self, AssertSqlSafe, values};
 use laravel::foundation::ApplicationBuilder;
 use laravel::hash::PasswordHash;
 #[cfg(feature = "ui")]
@@ -23,6 +24,7 @@ use laravel_rust_multi_tenant::{
 };
 
 use crate::common::{self, CENTRAL, TestTenant, as_role, sql, tenant_row};
+use crate::processes::Central;
 
 #[model]
 #[derive(Authenticatable)]
@@ -142,28 +144,35 @@ impl User {
 }
 
 pub fn configure() -> ApplicationBuilder {
-    common::configure_with(|| {
-        TenancyServiceProvider::new()
-            .setup_command("tenant:setup")
-            .subdomains_of("tenants.test")
-    })
-    .with_auth(|auth, _| {
-        auth.session::<model::Users<User>>();
-    })
-    .with_routing(|routing, _| {
-        routing.web(|route| {
-            route.prefix("/admin").group(laravel_rust_multi_tenant::routes::<User>);
-        });
-    })
-    .with_middleware(|middleware, _| {
-        #[cfg(feature = "ui")]
-        middleware.web(|web| {
-            web.append(inertia::middleware(Pages));
-        });
-        #[cfg(not(feature = "ui"))]
-        let _ = middleware;
-    })
+    with_console(common::configure_with(|| {
+        common::provisioning(TenancyServiceProvider::new())
+    }))
     .refresh_database()
+}
+
+/// The console on a central database of the test's own, whose writes commit: a second connection sees them.
+fn committing() -> Application {
+    with_console(common::processes_app("", common::provisioning)).create()
+}
+
+fn with_console(builder: ApplicationBuilder) -> ApplicationBuilder {
+    builder
+        .with_auth(|auth, _| {
+            auth.session::<model::Users<User>>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.prefix("/admin").group(laravel_rust_multi_tenant::routes::<User>);
+            });
+        })
+        .with_middleware(|middleware, _| {
+            #[cfg(feature = "ui")]
+            middleware.web(|web| {
+                web.append(inertia::middleware(Pages));
+            });
+            #[cfg(not(feature = "ui"))]
+            let _ = middleware;
+        })
 }
 
 pub fn create() -> Application {
@@ -636,6 +645,46 @@ async fn what_a_failed_making_left_is_removed_on_the_central_worker(app: Applica
             None
         )]
     );
+    Ok(())
+}
+
+/// A failed making that another run finished while the console read it is neither discarded nor noted: the console
+/// decides on the tenant's row as it is once it holds it.
+#[laravel::test(app = committing)]
+async fn a_tenant_made_meanwhile_isnt_discarded_on_what_was_read_before(app: Application) -> laravel::Result<()> {
+    let central = Central::make(&app).await;
+    let ada = User::operator().await?;
+    let mut made = tenant_row("made", TenantStatus::Provisioning).await;
+    update!(made {
+        failure: Some("the setup failed".to_owned())
+    })
+    .await?;
+    let id = made.id;
+    let other = common::server(&central.0);
+    let mut finishing = other.begin().await?;
+    finishing
+        .query(AssertSqlSafe(format!(
+            "UPDATE tenants SET status = 'active', failure = NULL WHERE id = {id}"
+        )))
+        .update()
+        .await?;
+
+    let request = json_client(app.delete(format!("/admin/tenants/{id}")).acting_as(&ada))
+        .json(json!({ "confirmation": "made" }))
+        .into_future();
+    let (response, committed) = tokio::join!(request, async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        finishing.commit().await
+    });
+
+    committed?;
+    response.assert_unprocessable();
+    assert_eq!(status_of(id).await, TenantStatus::Active);
+    assert_eq!(noted().await, []);
+    let queued = db::query!("SELECT count(*) FROM jobs").scalar::<i64>().await?;
+    assert_eq!(queued, Some(0), "nothing is queued");
+    other.disconnect();
+    central.drop().await;
     Ok(())
 }
 

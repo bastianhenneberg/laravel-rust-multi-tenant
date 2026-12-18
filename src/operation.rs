@@ -307,41 +307,54 @@ pub(crate) async fn change_status<U: TenantOperator>(
     .await
 }
 
-/// Starts deleting a suspended tenant, or removing what a failed making left of one; `confirmation` is its slug.
+/// Starts deleting a suspended tenant, or removing what a failed making left of one; `confirmation` is its slug. What
+/// it started, by the tenant's status as it is now: its row stays locked until the change and its note commit, so
+/// neither is decided on a status that changed since the tenant was read.
 pub(crate) async fn destroy<U: TenantOperator>(
     operator: &U,
     tenant: &Tenant,
     confirmation: &str,
-) -> laravel::Result<Result<(), Refused>> {
+) -> laravel::Result<Result<TenantAction, Refused>> {
     if confirmation.trim() != tenant.slug {
         return Ok(Err(Refused::new(Refusal::Confirmation, tenant.slug.as_str())));
     }
-    if tenant.status == TenantStatus::Active {
-        return Err(laravel::abort_with(
-            422,
-            format!("tenant `{}` is deleted only once it is suspended", tenant.slug),
-        ));
-    }
-    noting(async {
-        let action = if tenant.status == TenantStatus::Provisioning {
-            discard_queued(tenant).await?;
-            TenantAction::Discarded
-        } else {
-            delete_queued(tenant, &tenant.slug).await?;
-            TenantAction::Deleted
+    let id = tenant.id;
+    let action = noting(async {
+        let tenant = Tenant::query()
+            .filter(Tenant::id.eq(id))
+            .lock_for_update()
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        let action = match tenant.status {
+            TenantStatus::Active => {
+                return Err(laravel::abort_with(
+                    422,
+                    format!("tenant `{}` is deleted only once it is suspended", tenant.slug),
+                ));
+            }
+            TenantStatus::Provisioning => {
+                discard_queued(&tenant).await?;
+                TenantAction::Discarded
+            }
+            TenantStatus::Suspended | TenantStatus::Deleting => {
+                delete_queued(&tenant, &tenant.slug).await?;
+                TenantAction::Deleted
+            }
         };
         operator
             .noted(TenantChange::of(
-                tenant,
+                &tenant,
                 action,
                 "status",
                 Some(tenant.status.name()),
                 None,
             ))
-            .await
+            .await?;
+        Ok(action)
     })
     .await?;
-    Ok(Ok(()))
+    Ok(Ok(action))
 }
 
 /// Adds a customer's domain to prove; why the name can't be taken, for the form.

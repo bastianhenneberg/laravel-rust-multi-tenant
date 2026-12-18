@@ -22,6 +22,10 @@ All notable changes to this crate are documented here. The format follows
 - A tenant's name of only braille pattern blanks (U+2800), alone or with white space, is refused as an empty one, with
   `tenants.refused.name_length`: it looks empty, which 0.4.0 meant to refuse. A blank between other characters stays
   allowed.
+- Deleting a tenant from the console or its MCP tool decides between deleting and discarding on the tenant's row as it
+  is once the change holds it, not on the tenant read before. A failed making that another run finished meanwhile was
+  discarded on the old status, and noted so, while the job that discards found nothing to do: the note named a change
+  that didn't happen. It now answers `422`, as for an active tenant, and notes nothing.
 
 ## 0.4.0 – 2026-12-17
 

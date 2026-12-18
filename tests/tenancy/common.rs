@@ -228,11 +228,13 @@ pub fn dumps() -> PathBuf {
     std::env::temp_dir().join(format!("tenancy-test-{}-dumps", std::process::id()))
 }
 
-fn provisioning(provider: TenancyServiceProvider) -> TenancyServiceProvider {
+/// `provider` making tenants under `tenants.test`, with the setup command `tenant:setup`.
+pub fn provisioning(provider: TenancyServiceProvider) -> TenancyServiceProvider {
     provider.setup_command("tenant:setup").subdomains_of("tenants.test")
 }
 
-fn processes_app(before: &str, adjust: fn(TenancyServiceProvider) -> TenancyServiceProvider) -> ApplicationBuilder {
+/// The application of [`with_processes_through`] before it is made, for a test that adds to it.
+pub fn processes_app(before: &str, adjust: fn(TenancyServiceProvider) -> TenancyServiceProvider) -> ApplicationBuilder {
     let url = std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL");
     let base = url.rsplit_once('/').expect("DATABASE_URL names a database").0;
     let program = std::env::current_exe().expect("the test program has a path");
