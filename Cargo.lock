@@ -2312,6 +2312,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tower",
  "ts-rs",
  "url",
 ]

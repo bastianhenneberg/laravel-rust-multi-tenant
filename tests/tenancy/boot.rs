@@ -322,6 +322,29 @@ async fn a_folder_for_dumps_reached_through_a_link_is_checked_where_the_link_lea
     );
 }
 
+#[laravel::test]
+async fn a_router_that_boots_at_its_first_request_keeps_the_fault_out_of_the_answer() {
+    use laravel::axum::body::{Body, to_bytes};
+    use laravel::axum::http::{Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    let router = common::configure_with(|| TenancyServiceProvider::new().keep_deleted_in("public/deleted"))
+        .with_env("APP_DEBUG", "false")
+        .create()
+        .into_router();
+    let request = Request::get(format!("http://{}/api/whoami", common::CENTRAL))
+        .header("host", common::CENTRAL)
+        .header("accept", "application/json")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body = String::from_utf8_lossy(&body);
+    assert!(!body.contains("tenancy") && !body.contains("keep_deleted_in"), "{body}");
+}
+
 /// A link into a folder below a served disk, so that `..` behind it is the disk itself.
 #[cfg(unix)]
 fn behind() -> PathBuf {

@@ -108,6 +108,9 @@ tempfile = "3"
 # The README's error pages in the visitor's language, compiled as the doctest of its example; without its Inertia and
 # templates, so the tests without the `ui` feature still build the framework without them.
 laravel-rust-localization = { version = "0.7", default-features = false }
+# `ServiceExt::oneshot`, to send a request to the router the application serves and see the answer a fault at its
+# first request gives; already in the tree through the framework's axum.
+tower = { version = "0.5", default-features = false, features = ["util"] }
 # With `redis`, so the tests see a Redis store refused.
 laravel-rust = { version = "0.4.0", default-features = false, features = ["database", "database-postgres", "redis"] }
 # Lint set of the Pragmatic Rust Guidelines (M-STATIC-VERIFICATION), plus the rules of AGENTS.md.
