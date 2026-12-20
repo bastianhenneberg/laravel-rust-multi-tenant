@@ -347,8 +347,8 @@ pub(crate) fn folder_fault(config: &Config, folder: &Path) -> Option<String> {
         .map(|(root, served_as)| {
             format!(
                 "the folder for deleted tenants' dumps `{}` is in `{}`, which the application serves over HTTP as \
-                 {served_as}, so a deleted tenant's data could be downloaded: name a folder it doesn't serve with \
-                 `keep_deleted_in`",
+                 {served_as}, so a deleted tenant's data would be served by the application: name a folder it doesn't \
+                 serve with `keep_deleted_in`",
                 folder.display(),
                 root.display()
             )

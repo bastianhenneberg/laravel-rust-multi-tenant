@@ -310,10 +310,10 @@ session with its start options (`PGOPTIONS='-c role=… -c default_transaction_r
 tenant's database from the central one, which these settings don't reach.
 
 The application doesn't start when the folder is its base path or a folder above it, `storage` itself, or in a folder it
-serves over HTTP: `public`, or a local disk with a mount (`public` and `local` by default). Every dump would make the
-application's own folders `0700`, or anyone could download a deleted tenant's data. The check compares the folders as
-the file system finds them and follows the links of the part that is there already; a link made later, or one that
-leads nowhere yet, it can't see.
+serves over HTTP: `public`, or a local disk with a mount (`public` and `local` by default; `local` only with signed
+URLs, which the application's code may hand out). Every dump would make the application's own folders `0700`, or the
+application would serve a deleted tenant's data. The check compares the folders as the file system finds them and
+follows the links of the part that is there already; a link made later, or one that leads nowhere yet, it can't see.
 
 What the application keeps of a tenant outside its database, such as its files, the package doesn't know. Once the
 database and the role are dropped, and before the rows go, it dispatches `TenantDeleted { tenant_id, slug }`; a listener

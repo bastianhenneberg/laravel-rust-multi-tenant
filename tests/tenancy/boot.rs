@@ -277,7 +277,8 @@ async fn a_folder_for_dumps_on_a_disk_the_application_serves_stops_the_boot() {
             .expect("a folder on a served disk should stop the boot");
         assert!(
             error.contains(
-                "/storage/app/images`, which the application serves over HTTP as the disk `images` at `/images`"
+                "/storage/app/images`, which the application serves over HTTP as the disk `images` at `/images`, so a \
+                 deleted tenant's data would be served by the application"
             ),
             "{error}"
         );

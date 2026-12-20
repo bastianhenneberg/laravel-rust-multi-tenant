@@ -192,7 +192,8 @@ impl TenancyServiceProvider {
     ///
     /// The folder belongs to the package, which makes it `0700` on every dump, and a dump holds all of a tenant's data.
     /// So the application doesn't start when the folder is its base path or one above it, `storage` itself, or in a
-    /// folder it serves over HTTP: `public` or the root of a local disk with a mount.
+    /// folder it serves over HTTP: `public`, or the root of a local disk with a mount, also of one it serves only with
+    /// signed URLs, which its code may hand out.
     #[must_use]
     pub fn keep_deleted_in(mut self, folder: impl Into<PathBuf>) -> Self {
         self.deleted_dumps = Some(folder.into());
