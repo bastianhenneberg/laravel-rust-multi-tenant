@@ -688,11 +688,12 @@ async fn a_tenant_made_meanwhile_isnt_discarded_on_what_was_read_before(app: App
     let request = json_client(app.delete(format!("/admin/tenants/{id}")).acting_as(&ada))
         .json(json!({ "confirmation": "made" }))
         .into_future();
-    let (response, committed) = tokio::join!(request, async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        finishing.commit().await
+    let (response, (waited, committed)) = tokio::join!(request, async {
+        let waited = until_a_query_waits_for_a_lock(&central.0).await;
+        (waited, finishing.commit().await)
     });
 
+    assert!(waited?, "the console reads the tenant only once it holds its row");
     committed?;
     response.assert_unprocessable();
     assert_eq!(status_of(id).await, TenantStatus::Active);
@@ -702,6 +703,27 @@ async fn a_tenant_made_meanwhile_isnt_discarded_on_what_was_read_before(app: App
     other.disconnect();
     central.drop().await;
     Ok(())
+}
+
+/// Whether a query on `database` came to wait for a lock another transaction holds, within 10 seconds.
+async fn until_a_query_waits_for_a_lock(database: &str) -> laravel::Result<bool> {
+    let watcher = common::server(database);
+    let mut waits = false;
+    for _ in 0..500 {
+        let waiting = watcher
+            .query(AssertSqlSafe(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            ))
+            .scalar::<i64>()
+            .await?;
+        if waiting.is_some_and(|waiting| waiting > 0) {
+            waits = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    watcher.disconnect();
+    Ok(waits)
 }
 
 #[laravel::test(app = create)]

@@ -238,10 +238,7 @@ pub fn processes_app(before: &str, adjust: fn(TenancyServiceProvider) -> Tenancy
     let url = std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL");
     let base = url.rsplit_once('/').expect("DATABASE_URL names a database").0;
     let program = std::env::current_exe().expect("the test program has a path");
-    let script = format!(
-        r#"{before}
-TENANCY_TEST_COMMAND="$*" exec "$0" --exact processes::child --nocapture --test-threads=1"#
-    );
+    let script = format!("{before}\nTENANCY_TEST_COMMAND=\"$*\" exec {CHILD}");
     // A test that runs in a program of its own works on the central database its test made.
     let central = std::env::var("TENANCY_TEST_CENTRAL").unwrap_or_else(|_| process_database());
     processes(move || {
@@ -258,6 +255,9 @@ TENANCY_TEST_COMMAND="$*" exec "$0" --exact processes::child --nocapture --test-
         provisioning_url(&provisioner(&central), &central),
     )
 }
+
+/// The test program as `processes::child`, the tenant's process, in a shell line that sets `TENANCY_TEST_COMMAND`.
+pub const CHILD: &str = r#""$0" --exact processes::child --nocapture --test-threads=1"#;
 
 /// The role that makes the tenants of the central database `central`: no superuser, as on a real server.
 pub fn provisioner(central: &str) -> String {

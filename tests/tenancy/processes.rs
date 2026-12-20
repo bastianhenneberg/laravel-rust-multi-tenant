@@ -667,7 +667,12 @@ async fn a_tenants_process_is_the_tenant_on_its_own_connection_only(app: Applica
 
 /// The starts the tenants' processes noted in the test's [`Markers`] so far, one line each.
 fn starts(markers: &Markers) -> Vec<String> {
-    std::fs::read_to_string(markers.file(STARTS))
+    noted(markers, STARTS)
+}
+
+/// The lines the tenants' processes noted in the file `name` of the test's [`Markers`] so far.
+fn noted(markers: &Markers, name: &str) -> Vec<String> {
+    std::fs::read_to_string(markers.file(name))
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
@@ -676,6 +681,18 @@ fn starts(markers: &Markers) -> Vec<String> {
 
 /// The file in a test's [`Markers`] its tenants' processes note their starts in.
 const STARTS: &str = "starts";
+
+/// The file in a test's [`Markers`] its tenants' processes note their ends in.
+const ENDS: &str = "ends";
+
+/// The second a start noted as `<n> <seconds>` was made in.
+fn started_at(start: &str) -> Timestamp {
+    let seconds = start
+        .split_once(' ')
+        .and_then(|(_, seconds)| seconds.parse().ok())
+        .unwrap();
+    Timestamp::from_second(seconds).unwrap()
+}
 
 /// Tenants' processes whose worker fails at once, before it takes a job.
 fn failing_worker() -> Application {
@@ -700,12 +717,15 @@ fn worker_failing_into(test: &'static str) -> Application {
     ))
 }
 
-/// Tenants' processes whose worker fails at every start but the third.
+/// Tenants' processes whose worker fails at every start but the third, which notes when it ended. Each start is
+/// noted with its second.
 fn worker_that_recovers_once() -> Application {
-    let file = Markers::prepare("recovers-once").join(STARTS);
+    let markers = Markers::prepare("recovers-once");
     common::with_processes_through(&format!(
-        r#"if [ "$1" = queue:work ]; then n=$(( $(wc -l 2>/dev/null < '{file}' || echo 0) + 1 )); echo "$n" >> '{file}'; [ "$n" = 3 ] || exit 1; fi"#,
-        file = file.display()
+        r#"if [ "$1" = queue:work ]; then n=$(( $(wc -l 2>/dev/null < '{starts}' || echo 0) + 1 )); echo "$n $(date +%s)" >> '{starts}'; [ "$n" = 3 ] || exit 1; TENANCY_TEST_COMMAND="$*" {child}; ended=$?; echo "$n" >> '{ends}'; exit $ended; fi"#,
+        starts = markers.join(STARTS).display(),
+        ends = markers.join(ENDS).display(),
+        child = common::CHILD,
     ))
 }
 
@@ -1034,26 +1054,31 @@ async fn a_worker_that_succeeds_starts_its_waits_over(app: Application) {
     let check = async {
         // Fails after 1 s and after 2 s more, then runs the job.
         assert!(until(15, async || starts(&markers).len() == 3 && jobs(&acme).await == 0).await);
-        // Until the worker that ran the job ended.
-        laravel::task::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(until(10, async || noted(&markers, ENDS) == ["3"]).await);
         dispatch(&acme, "second", 0).await;
         assert!(until(10, async || starts(&markers).len() == 4).await);
-        until(3, async || {
-            requested_at(&acme).await.is_some_and(|at| at > Timestamp::now())
+        let fourth = started_at(&starts(&markers)[3]);
+        // Its second, and the time asked before it started, are earlier than a wait after it.
+        until(10, async || {
+            requested_at(&acme).await.is_some_and(|at| at >= fourth + 1.seconds())
         })
         .await;
-        requested_at(&acme).await
+        requested_at(&acme).await.map(|again| (fourth, again))
     };
 
-    let again = laravel::task::select! {
+    let waited = laravel::task::select! {
         _ = app.command("tenants:work --recheck 0 --backoff 1").into_future() => None,
-        again = check => again,
+        waited = check => waited,
     };
 
-    let again = again.expect("the fourth failure asks again later");
+    let (fourth, again) = waited.expect("the fourth failure asks again later");
     assert!(
-        again <= Timestamp::now() + 3.seconds(),
-        "the wait began again at a second: {again}"
+        again >= fourth + 1.seconds(),
+        "the fourth failure asks again later: {again}"
+    );
+    assert!(
+        again < fourth + 4.seconds(),
+        "after a success the wait starts again at one second: started {fourth}, asks again {again}"
     );
     assert_eq!(starts(&markers).len(), 4);
     acme.drop().await;
