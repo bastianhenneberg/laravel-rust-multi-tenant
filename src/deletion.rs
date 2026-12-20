@@ -355,21 +355,18 @@ pub(crate) fn folder_fault(config: &Config, folder: &Path) -> Option<String> {
         })
 }
 
-/// `path` as the file system finds it: from the root, `.` and `..` taken as they name, and the links of the part that
-/// is there already followed. The rest needn't be there yet.
+/// `path` as the file system finds it: from the root, with the part that is there already resolved first, its links
+/// and their `..` as the kernel takes them, so a `..` behind a link leaves the folder the link leads to. Only the rest,
+/// which needn't be there yet, is folded by name.
 fn resolved(path: &Path) -> PathBuf {
-    let folded = folded(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
-    folded
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    absolute
         .ancestors()
         .find_map(|there| {
-            let rest = folded.strip_prefix(there).ok()?;
-            let real = there.canonicalize().ok()?;
-            Some(rest.components().fold(real, |mut path, component| {
-                path.push(component);
-                path
-            }))
+            let rest = absolute.strip_prefix(there).ok()?;
+            Some(folded(&there.canonicalize().ok()?.join(rest)))
         })
-        .unwrap_or(folded)
+        .unwrap_or_else(|| folded(&absolute))
 }
 
 /// `path` without `.` and with each `..` taking the name before it away.

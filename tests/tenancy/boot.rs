@@ -322,6 +322,42 @@ async fn a_folder_for_dumps_reached_through_a_link_is_checked_where_the_link_lea
     );
 }
 
+/// A link into a folder below a served disk, so that `..` behind it is the disk itself.
+#[cfg(unix)]
+fn behind() -> PathBuf {
+    std::env::temp_dir().join(format!("tenancy-test-{}-behind", std::process::id()))
+}
+
+#[cfg(unix)]
+#[laravel::test]
+async fn a_folder_for_dumps_reached_through_dot_dot_behind_a_link_is_checked_where_the_kernel_leads() {
+    let link = behind().join("link");
+    std::fs::create_dir_all(behind().join("served/below")).unwrap();
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(behind().join("served/below"), &link).unwrap();
+
+    let booted =
+        common::configure_with(|| TenancyServiceProvider::new().keep_deleted_in(behind().join("link/../deleted")))
+            .with_config(|config, _| {
+                config.filesystems.add_disk(
+                    "behind",
+                    LocalDisk::new(behind().join("served")).mount("/behind").public(),
+                );
+            })
+            .create()
+            .boot()
+            .await;
+    std::fs::remove_dir_all(behind()).unwrap();
+
+    let error = booted
+        .expect_err("`..` behind a link into a served disk should stop the boot")
+        .to_string();
+    assert!(
+        error.contains("which the application serves over HTTP as the disk `behind`"),
+        "{error}"
+    );
+}
+
 #[laravel::test]
 async fn a_folder_for_dumps_of_its_own_boots() {
     for provider in [
