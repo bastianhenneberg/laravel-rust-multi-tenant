@@ -302,6 +302,13 @@ one, owned by the tenant's role (`createdb -O <role> <database>`), and load the 
 session whose signed-in user has at most the tenant's rights, such as the tenant's role itself. `SET ROLE` or
 `SET SESSION AUTHORIZATION` in a superuser's session is no line: the dump can reset either and act as the superuser.
 
+The tenant's role owns its database, so at any time it can change what every session there starts with
+(`ALTER DATABASE … SET role` or `default_transaction_read_only`), lower its `CONNECTION LIMIT` or take `CONNECT` away,
+also from itself. Undo that from another database, such as the maintenance database `postgres`
+(`ALTER DATABASE <database> RESET ALL`, `CONNECTION LIMIT -1`, `GRANT CONNECT`), or override the settings for one
+session with its start options (`PGOPTIONS='-c role=… -c default_transaction_read_only=off'`). The package drops a
+tenant's database from the central one, which these settings don't reach.
+
 The application doesn't start when the folder is its base path or a folder above it, `storage` itself, or in a folder it
 serves over HTTP: `public`, or a local disk with a mount (`public` and `local` by default). Every dump would make the
 application's own folders `0700`, or anyone could download a deleted tenant's data. The check compares the folders as
