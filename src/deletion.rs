@@ -28,7 +28,7 @@ const DUMP_PARAMETERS: [&str; 5] = ["host", "port", "sslmode", "sslrootcert", "a
 /// certificates, and the language of its messages.
 const DUMP_ENVIRONMENT: [&str; 5] = ["PATH", "HOME", "LANG", "LC_ALL", "LC_MESSAGES"];
 
-/// How many dumps of one slug a second may make before the next is refused.
+/// At most this many dumps of one slug in one second; the next one is refused.
 const DUMPS_A_SECOND: u32 = 100;
 
 /// Deletes a suspended tenant: dumps its database into the folder of
@@ -259,8 +259,11 @@ async fn dump(tenant: &Tenant, settings: &Settings) -> Result<PathBuf, String> {
         .await;
     let placed = match result {
         Ok(done) if done.successful() => private_file(&partial)
-            .and_then(|()| place(&partial, folder, &stem))
-            .map_err(|error| format!("the dump {} couldn't be closed: {error}", partial.display())),
+            .map_err(|error| format!("the dump {} couldn't be closed: {error}", partial.display()))
+            .and_then(|()| {
+                place(&partial, folder, &stem)
+                    .map_err(|error| format!("the dump {} couldn't be named: {error}", partial.display()))
+            }),
         Ok(done) => Err(format!("pg_dump failed: {}", done.error_output().trim())),
         Err(error) => Err(format!("pg_dump couldn't run: {error}")),
     };

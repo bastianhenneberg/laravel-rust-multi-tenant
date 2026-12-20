@@ -42,7 +42,8 @@ again, and a name of only braille blanks is refused as empty.
   first, or, when it failed, removed it.
 - A relative folder given to `keep_deleted_in` is under the application's base path (`APP_BASE_PATH`), as `storage`
   is. Before, it was under the folder the process started in, which a worker under a process manager may not share
-  with the application.
+  with the application; with `APP_BASE_PATH` set, 0.4.0 couldn't dump into a relative folder at all, so no tenant
+  could be deleted.
 - A tenant's name of only braille pattern blanks (U+2800), alone or with white space, is refused as an empty one, with
   `tenants.refused.name_length`: it looks empty, which 0.4.0 meant to refuse. A blank between other characters stays
   allowed.

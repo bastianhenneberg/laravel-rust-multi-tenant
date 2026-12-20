@@ -289,8 +289,10 @@ relative one is under the application's base path), then the database is dropped
 folder belongs to the package: it is set to `0700` on every dump, also when it was there before, so only the
 application's user may open it, and keep nothing else in it. Each dump is `0600`, written under a hidden name
 (`.<slug>-<time>.<pid>.dump.tmp`) and named only once it is whole; another dump of the slug in the same second is
-`<slug>-<time>-2.dump`. The package removes no file there but the hidden one of its own run; one that a stopped run left
-behind is yours to remove. When the dump fails, nothing is dropped: the tenant is suspended again, with why in
+`<slug>-<time>-2.dump`, up to 100 in one second. The package removes no file there but the hidden one of its own run;
+one that a stopped run left behind is yours to remove. The name is given with a hard link, so the folder has to be on a
+file system that has them, which a network share (CIFS) or a FUSE one may not: there, every deletion stops after the
+dump and nothing is dropped. When the dump fails or can't be named, the tenant is suspended again, with why in
 `Tenant::failure`. Restore a dump with `pg_restore --create`; remove old dumps as your backups allow. `pg_dump` has to
 be on the `PATH`, of the server's major version or newer.
 
