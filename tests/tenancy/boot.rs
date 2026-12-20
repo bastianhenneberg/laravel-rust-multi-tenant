@@ -286,6 +286,7 @@ async fn a_folder_for_dumps_on_a_disk_the_application_serves_stops_the_boot() {
 }
 
 /// A folder outside the application, a link to it, and a disk served from it.
+#[cfg(unix)]
 fn outside() -> PathBuf {
     std::env::temp_dir().join(format!("tenancy-test-{}-served", std::process::id()))
 }
@@ -332,5 +333,60 @@ async fn a_folder_for_dumps_of_its_own_boots() {
     ] {
         let booted = common::configure_with(provider).create().boot().await;
         assert!(booted.is_ok(), "{booted:?}");
+    }
+}
+
+/// An application deployed as releases: `current` links to the release, whose `storage` links to a shared one, and
+/// `public/storage` to the public disk in it.
+#[cfg(unix)]
+fn deployed() -> PathBuf {
+    std::env::temp_dir().join(format!("tenancy-test-{}-deployed", std::process::id()))
+}
+
+#[cfg(unix)]
+fn deploy() {
+    use std::os::unix::fs::symlink;
+    let root = deployed();
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("releases/1/public")).unwrap();
+    std::fs::create_dir_all(root.join("shared/storage/app/public")).unwrap();
+    symlink("../../shared/storage", root.join("releases/1/storage")).unwrap();
+    symlink("../storage/app/public", root.join("releases/1/public/storage")).unwrap();
+    symlink("releases/1", root.join("current")).unwrap();
+}
+
+/// Why the deployed application doesn't boot with `provider`.
+#[cfg(unix)]
+async fn deployed_fault(provider: fn() -> TenancyServiceProvider) -> Option<String> {
+    common::configure_with(provider)
+        .with_env("APP_BASE_PATH", deployed().join("current").display().to_string())
+        .create()
+        .boot()
+        .await
+        .err()
+        .map(|error| error.to_string())
+}
+
+#[cfg(unix)]
+#[laravel::test]
+async fn an_application_deployed_through_links_boots_and_its_served_folders_are_found_through_them() {
+    deploy();
+
+    let default = deployed_fault(TenancyServiceProvider::new).await;
+    let through_public =
+        deployed_fault(|| TenancyServiceProvider::new().keep_deleted_in("public/storage/deleted")).await;
+    let shared = deployed_fault(|| {
+        TenancyServiceProvider::new().keep_deleted_in(deployed().join("shared/storage/app/public/deleted"))
+    })
+    .await;
+    std::fs::remove_dir_all(deployed()).unwrap();
+
+    assert_eq!(default, None);
+    for error in [through_public, shared] {
+        let error = error.expect("a folder on the public disk should stop the boot");
+        assert!(
+            error.contains("serves over HTTP as the disk `public` at `/storage`"),
+            "{error}"
+        );
     }
 }
