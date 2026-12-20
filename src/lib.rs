@@ -338,7 +338,7 @@ impl ServiceProvider for TenancyServiceProvider {
         let fault = self.fault.get().cloned();
         async move {
             if let Some(fault) = fault {
-                return Err(laravel::abort_with(500, format!("tenancy: {fault}")));
+                return Err(laravel::Error::msg(format!("tenancy: {fault}")));
             }
             if laravel::resolve::<Settings>().await?.process_tenant.is_some() {
                 provision::refuse_in_tenant_process()?;
