@@ -3,6 +3,60 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.4.3 – 2026-12-20
+
+The folder of deleted tenants' dumps can no longer be one the application serves or its own, a fault in the
+configuration no longer reaches the answer to a request, and the guide says how to restore a dump without a superuser's
+rights.
+
+### Upgrading
+
+- An application whose `keep_deleted_in` names its base path or a folder above it, `storage` itself, or a folder in
+  `public` or on a local disk with a mount no longer starts. It stops with one of:
+  - "tenancy: the folder for deleted tenants' dumps `<folder>` is the application's base path or a folder above it,
+    which every dump would make `0700`: name a folder of their own with `keep_deleted_in`"
+  - "tenancy: the folder for deleted tenants' dumps `<folder>` is `storage` itself, which every dump would make
+    `0700`: name a folder of their own with `keep_deleted_in`"
+  - "tenancy: the folder for deleted tenants' dumps `<folder>` is in `<root>`, which the application serves over HTTP
+    as `public`, so a deleted tenant's data would be served by the application: name a folder it doesn't serve with
+    `keep_deleted_in`"
+    (for a disk, "as the disk `<name>` at `<mount>`" instead of "as `public`")
+
+  Give `keep_deleted_in` a folder of the dumps' own outside those, or leave it out for
+  `storage/app/tenants/deleted`, and move the dumps that are there. The default folder starts as before, unless a disk
+  with a mount holds it. This is a security fix, which is why it comes in a patch.
+
+### Security
+
+- The folder of deleted tenants' dumps is refused when the application serves it over HTTP: in `public`, or on a local
+  disk with a mount (`public` at `/storage` and `local` at `/storage/private/local` by default), also one it serves
+  only with signed URLs, which the application's code may hand out. A dump holds all of a tenant's data, and the
+  application itself reads the folder, so its `0700` kept no one out. The check follows the links of the part of the
+  path that is there already and takes a `..` behind a link as the kernel does, so `public/storage` is found as the
+  public disk; a link made later it can't see.
+- A fault in the configuration that keeps the application from starting is a plain error, which reaches the log and
+  the console. It was an HTTP error: a router that boots at its first request, such as a test application or a
+  serverless start, answered that request with the fault as its `500` message, also without debug mode.
+
+### Fixed
+
+- The folder of deleted tenants' dumps is also refused when it is the application's base path, a folder above it, or
+  `storage` itself: every dump made it `0700`, so the web server or anyone but the application's user lost them.
+- A dump that couldn't be given its name is reported as such ("couldn't be named"), no longer as one that couldn't be
+  closed.
+
+### Documentation
+
+- The guide says how to restore a tenant's dump: never as a superuser, into a database the tenant's role owns, loaded
+  in a session whose signed-in user has at most the tenant's rights. `SET ROLE` or `SET SESSION AUTHORIZATION` in a
+  superuser's session is no line, as the dump can reset either. Before, it said to restore with
+  `pg_restore --create`, which in practice runs as `postgres`.
+- The guide says what the tenant's role may do to its database as its owner (what every session there starts with, its
+  connection limit, `CONNECT`), and how to undo that from another database or override it for one session.
+- The guide says that the dump folder needs a file system with hard links, which a network share (CIFS) or a FUSE one
+  may not have, and what deleting does there.
+- The 0.4.1 entry names that 0.4.0 couldn't dump into a relative folder at all when `APP_BASE_PATH` was set.
+
 ## 0.4.2 – 2026-12-18
 
 ### Documentation
