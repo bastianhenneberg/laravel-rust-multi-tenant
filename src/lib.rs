@@ -189,6 +189,10 @@ impl TenancyServiceProvider {
     /// The folder a deleted tenant's database is dumped to before it is dropped, instead of
     /// `storage/app/tenants/deleted`: one the application's user may write, kept as long as the dumps should be. A
     /// relative folder is under the application's base path (`APP_BASE_PATH`), as `storage` is.
+    ///
+    /// The folder belongs to the package, which makes it `0700` on every dump, and a dump holds all of a tenant's data.
+    /// So the application doesn't start when the folder is its base path or one above it, `storage` itself, or in a
+    /// folder it serves over HTTP: `public` or the root of a local disk with a mount.
     #[must_use]
     pub fn keep_deleted_in(mut self, folder: impl Into<PathBuf>) -> Self {
         self.deleted_dumps = Some(folder.into());
@@ -288,7 +292,7 @@ impl TenancyServiceProvider {
         if settings.tls_asks_per_second == 0 {
             return Some("`tls_asks_per_second` needs at least 1".to_owned());
         }
-        stores::fault(app.config())
+        deletion::folder_fault(app.config(), &settings.deleted_dumps).or_else(|| stores::fault(app.config()))
     }
 }
 

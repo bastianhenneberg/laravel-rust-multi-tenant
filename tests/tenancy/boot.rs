@@ -1,5 +1,8 @@
 //! What would let tenants share data keeps the application from starting.
 
+use std::path::PathBuf;
+
+use laravel::config::filesystems::LocalDisk;
 use laravel_rust_multi_tenant::TenancyServiceProvider;
 
 use crate::common;
@@ -189,4 +192,145 @@ async fn tenants_need_postgres_and_a_host_of_the_applications_own() {
         .await
         .expect("no own host should stop the boot");
     assert!(error.contains("no host of the application's own"), "{error}");
+}
+
+#[laravel::test]
+async fn a_folder_for_dumps_that_is_the_applications_own_or_served_stops_the_boot() {
+    for (provider, fault) in [
+        (
+            (|| TenancyServiceProvider::new().keep_deleted_in("")) as fn() -> TenancyServiceProvider,
+            "the application's base path or a folder above it",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in("."),
+            "the application's base path or a folder above it",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in("storage/.."),
+            "the application's base path or a folder above it",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in(".."),
+            "the application's base path or a folder above it",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in("/"),
+            "the application's base path or a folder above it",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in(env!("CARGO_MANIFEST_DIR")),
+            "the application's base path or a folder above it",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in("storage"),
+            "is `storage` itself",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in("./storage/app/../"),
+            "is `storage` itself",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in("public"),
+            "which the application serves over HTTP",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in("public/deleted"),
+            "which the application serves over HTTP",
+        ),
+        (
+            || TenancyServiceProvider::new().keep_deleted_in("storage/app/public/deleted"),
+            "which the application serves over HTTP",
+        ),
+    ] {
+        let error = common::configure_with(provider)
+            .create()
+            .boot()
+            .await
+            .expect_err("the folder should stop the boot")
+            .to_string();
+        assert!(error.contains(fault), "{error}");
+        assert!(error.contains("keep_deleted_in"), "{error}");
+    }
+}
+
+/// Why the application doesn't boot with a disk `images` and the dumps on it.
+async fn fault_with_images_on(disk: LocalDisk) -> Option<String> {
+    common::configure_with(|| TenancyServiceProvider::new().keep_deleted_in("storage/app/images/deleted"))
+        .with_config(move |config, _| {
+            config.filesystems.add_disk("images", disk);
+        })
+        .create()
+        .boot()
+        .await
+        .err()
+        .map(|error| error.to_string())
+}
+
+#[laravel::test]
+async fn a_folder_for_dumps_on_a_disk_the_application_serves_stops_the_boot() {
+    for disk in [
+        LocalDisk::new("storage/app/images").mount("/images").public(),
+        LocalDisk::new("storage/app/images").mount("/images"),
+    ] {
+        let error = fault_with_images_on(disk)
+            .await
+            .expect("a folder on a served disk should stop the boot");
+        assert!(
+            error.contains(
+                "/storage/app/images`, which the application serves over HTTP as the disk `images` at `/images`"
+            ),
+            "{error}"
+        );
+    }
+    assert_eq!(fault_with_images_on(LocalDisk::new("storage/app/images")).await, None);
+}
+
+/// A folder outside the application, a link to it, and a disk served from it.
+fn outside() -> PathBuf {
+    std::env::temp_dir().join(format!("tenancy-test-{}-served", std::process::id()))
+}
+
+#[cfg(unix)]
+#[laravel::test]
+async fn a_folder_for_dumps_reached_through_a_link_is_checked_where_the_link_leads() {
+    let served = outside().join("served");
+    let link = outside().join("link");
+    std::fs::create_dir_all(&served).unwrap();
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&served, &link).unwrap();
+
+    let booted =
+        common::configure_with(|| TenancyServiceProvider::new().keep_deleted_in(outside().join("link/deleted")))
+            .with_config(|config, _| {
+                config.filesystems.add_disk(
+                    "outside",
+                    LocalDisk::new(outside().join("served")).mount("/outside").public(),
+                );
+            })
+            .create()
+            .boot()
+            .await;
+    std::fs::remove_dir_all(outside()).unwrap();
+
+    let error = booted
+        .expect_err("a link into a served disk should stop the boot")
+        .to_string();
+    assert!(
+        error.contains("which the application serves over HTTP as the disk `outside`"),
+        "{error}"
+    );
+}
+
+#[laravel::test]
+async fn a_folder_for_dumps_of_its_own_boots() {
+    for provider in [
+        TenancyServiceProvider::new as fn() -> TenancyServiceProvider,
+        || TenancyServiceProvider::new().keep_deleted_in("storage/app/tenants/deleted"),
+        || TenancyServiceProvider::new().keep_deleted_in("storage/app"),
+        || TenancyServiceProvider::new().keep_deleted_in("../tenant-dumps"),
+        || TenancyServiceProvider::new().keep_deleted_in("/var/backups/tenants"),
+    ] {
+        let booted = common::configure_with(provider).create().boot().await;
+        assert!(booted.is_ok(), "{booted:?}");
+    }
 }

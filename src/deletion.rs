@@ -1,9 +1,11 @@
 //! Deleting a tenant: a suspended one only, named twice, its database dumped before it is dropped with its role and
 //! its rows.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use laravel::config::Config;
 use laravel::config::database::Source;
+use laravel::config::filesystems::DiskConfig;
 use laravel::console::{Console, command};
 use laravel::db;
 use laravel::event::Event;
@@ -304,6 +306,82 @@ fn dump_address(url: &str) -> Result<String, String> {
         address.query_pairs_mut().extend_pairs(kept);
     }
     Ok(address.into())
+}
+
+/// Why `folder` can't take the dumps of deleted tenants, which keeps the application from starting. It is set to
+/// `0700` on every dump, so it can't be the application's own folder or `storage`; and a dump holds all of a tenant's
+/// data, so it can't be in a folder the application serves over HTTP: `public`, or a local disk with a mount.
+pub(crate) fn folder_fault(config: &Config, folder: &Path) -> Option<String> {
+    let app = &config.app;
+    let folder = resolved(folder);
+    if resolved(&app.base_path).starts_with(&folder) {
+        return Some(format!(
+            "the folder for deleted tenants' dumps `{}` is the application's base path or a folder above it, which \
+             every dump would make `0700`: name a folder of their own with `keep_deleted_in`",
+            folder.display()
+        ));
+    }
+    if folder == resolved(&app.storage_path("")) {
+        return Some(format!(
+            "the folder for deleted tenants' dumps `{}` is `storage` itself, which every dump would make `0700`: name a \
+             folder of their own with `keep_deleted_in`",
+            folder.display()
+        ));
+    }
+    let disks = config.filesystems.disks.iter().filter_map(|(name, disk)| match disk {
+        DiskConfig::Local(local) => local.mount.as_ref().map(|mount| {
+            (
+                app.base_path.join(&local.root),
+                format!("the disk `{name}` at `{mount}`"),
+            )
+        }),
+        _ => None,
+    });
+    std::iter::once((app.public_path(""), "`public`".to_owned()))
+        .chain(disks)
+        .map(|(root, served_as)| (resolved(&root), served_as))
+        .find(|(root, _)| folder.starts_with(root))
+        .map(|(root, served_as)| {
+            format!(
+                "the folder for deleted tenants' dumps `{}` is in `{}`, which the application serves over HTTP as \
+                 {served_as}, so a deleted tenant's data could be downloaded: name a folder it doesn't serve with \
+                 `keep_deleted_in`",
+                folder.display(),
+                root.display()
+            )
+        })
+}
+
+/// `path` as the file system finds it: from the root, `.` and `..` taken as they name, and the links of the part that
+/// is there already followed. The rest needn't be there yet.
+fn resolved(path: &Path) -> PathBuf {
+    let folded = folded(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
+    folded
+        .ancestors()
+        .find_map(|there| {
+            let rest = folded.strip_prefix(there).ok()?;
+            let real = there.canonicalize().ok()?;
+            Some(rest.components().fold(real, |mut path, component| {
+                path.push(component);
+                path
+            }))
+        })
+        .unwrap_or(folded)
+}
+
+/// `path` without `.` and with each `..` taking the name before it away.
+fn folded(path: &Path) -> PathBuf {
+    let mut folded = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                folded.pop();
+            }
+            other => folded.push(other),
+        }
+    }
+    folded
 }
 
 #[cfg(unix)]

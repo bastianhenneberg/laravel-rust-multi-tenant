@@ -294,6 +294,12 @@ behind is yours to remove. When the dump fails, nothing is dropped: the tenant i
 `Tenant::failure`. Restore a dump with `pg_restore --create`; remove old dumps as your backups allow. `pg_dump` has to
 be on the `PATH`, of the server's major version or newer.
 
+The application doesn't start when the folder is its base path or a folder above it, `storage` itself, or in a folder it
+serves over HTTP: `public`, or a local disk with a mount (`public` and `local` by default). Every dump would make the
+application's own folders `0700`, or anyone could download a deleted tenant's data. The check compares the folders as
+the file system finds them and follows the links of the part that is there already; a link made later, or one that
+leads nowhere yet, it can't see.
+
 What the application keeps of a tenant outside its database, such as its files, the package doesn't know. Once the
 database and the role are dropped, and before the rows go, it dispatches `TenantDeleted { tenant_id, slug }`; a listener
 removes the rest, best by queueing a job:
