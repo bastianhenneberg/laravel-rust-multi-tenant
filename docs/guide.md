@@ -293,8 +293,14 @@ application's user may open it, and keep nothing else in it. Each dump is `0600`
 one that a stopped run left behind is yours to remove. The name is given with a hard link, so the folder has to be on a
 file system that has them, which a network share (CIFS) or a FUSE one may not: there, every deletion stops after the
 dump and nothing is dropped. When the dump fails or can't be named, the tenant is suspended again, with why in
-`Tenant::failure`. Restore a dump with `pg_restore --create`; remove old dumps as your backups allow. `pg_dump` has to
-be on the `PATH`, of the server's major version or newer.
+`Tenant::failure`. Remove old dumps as your backups allow. `pg_dump` has to be on the `PATH`, of the server's major
+version or newer.
+
+A dump holds what the tenant made in its database, functions too, and loading it runs them: a function in a `CHECK` or
+in an index runs with the rights of the session that loads. So restore a dump never as a superuser. Make the database as
+one, owned by the tenant's role (`createdb -O <role> <database>`), and load the dump with `pg_restore --no-owner` in a
+session whose signed-in user has at most the tenant's rights, such as the tenant's role itself. `SET ROLE` or
+`SET SESSION AUTHORIZATION` in a superuser's session is no line: the dump can reset either and act as the superuser.
 
 The application doesn't start when the folder is its base path or a folder above it, `storage` itself, or in a folder it
 serves over HTTP: `public`, or a local disk with a mount (`public` and `local` by default). Every dump would make the
