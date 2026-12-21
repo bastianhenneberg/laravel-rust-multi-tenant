@@ -1,6 +1,9 @@
 //! Making a tenant: a role and a database of its own, migrated and set up in the tenant's process, all of it or none
 //! of it, by a provisioning role that is no superuser.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use laravel::console::command;
 use laravel::db::{self, AssertSqlSafe, Connection};
 use laravel::process::Process;
@@ -971,14 +974,32 @@ async fn a_lock_its_holder_just_gave_up_doesnt_refuse_the_next_caller(app: Appli
     .await
     .unwrap();
 
-    // The lock ends a moment after the caller asks for it, as one does whose holder was killed or dropped it.
-    let ending = laravel::task::spawn(async move {
-        laravel::task::sleep(std::time::Duration::from_millis(300)).await;
-        held.rollback().await.unwrap();
+    let asks = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asks);
+    db::manager().listen(move |query: &db::QueryInfo| {
+        if query.sql.contains("pg_try_advisory_xact_lock") {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
     });
-    let made = laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme")).await;
-    ending.await.unwrap();
 
+    // The lock ends once the caller was refused it and asks again, as one does whose holder was killed or dropped it.
+    let (made, refused) = tokio::join!(
+        laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme")),
+        async {
+            let mut refused = false;
+            for _ in 0..500 {
+                if asks.load(Ordering::SeqCst) >= 2 {
+                    refused = true;
+                    break;
+                }
+                laravel::task::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            held.rollback().await.unwrap();
+            refused
+        }
+    );
+
+    assert!(refused, "the caller asked for the lock while it was held");
     assert!(made.is_ok(), "{made:?}");
     assert_eq!(status("acme").await, Some(TenantStatus::Active));
     holder.disconnect();
