@@ -3,6 +3,34 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.4.4 – 2026-12-21
+
+What a tenant set up beforehand can no longer keep its own deletion from dumping or dropping its database.
+
+### Security
+
+- Deleting a tenant first sets its database and role back as they were made, from the central database: the role gets
+  its password again, its sessions are ended, the database's settings for every session are reset, it is no template,
+  has no connection limit, and the role may connect. The role owns the database and could change each of these, so
+  that `pg_dump` couldn't sign in or connect (a new password, a `local_preload_libraries` that isn't there, a
+  connection limit of 0, `CONNECT` taken from itself), waited behind a lock an open session held, or the database
+  couldn't be dropped (`IS_TEMPLATE true`), and the deletion failed every time. `pg_dump` also starts with options that
+  go before what the role sets for itself (`ALTER ROLE … SET`). When the dump fails, the provisioning role gives up the
+  tenant's role again, as making a tenant does.
+- Not covered: the role may still sign in, so a session opened anew between setting back and the dump or the drop can
+  still fail the deletion. That stays safe, as before: nothing is dropped without a dump, the tenant stays suspended or
+  being deleted with why, and deleting it again sets everything back first; the guide says more. A table with
+  `FORCE ROW LEVEL SECURITY` still stops the dump: the tenant stays suspended with "row-level security" in its failure,
+  and the guide says how to go on.
+
+### Tests
+
+- The tools are refused, by field, each change the tenant's or the domain's state doesn't allow, as the pages are.
+- The tenant list and a tenant's page read as often for several tenants and domains as for one, as JSON and as pages;
+  the count leaves out the sweeps of expired sessions and cache entries, which run by lottery.
+- A test that waits for a queued job's marker fails when it never comes; the lock test lets the lock go once the
+  caller was refused it, not after a pause.
+
 ## 0.4.3 – 2026-12-20
 
 The folder of deleted tenants' dumps can no longer be one the application serves or its own, a fault in the
