@@ -109,12 +109,18 @@ pub async fn tenant_row(slug: &str, status: TenantStatus) -> Tenant {
     tenant
 }
 
-/// How many queries the application makes from now on, on any connection.
+/// How many queries the application makes from now on, on any connection, without the sweeps of expired sessions and
+/// cache entries, which a request runs by lottery.
 pub fn count_queries() -> std::sync::Arc<AtomicUsize> {
     let count = std::sync::Arc::new(AtomicUsize::new(0));
     let counted = std::sync::Arc::clone(&count);
-    db::manager().listen(move |_: &db::QueryInfo| {
-        counted.fetch_add(1, Ordering::SeqCst);
+    db::manager().listen(move |query: &db::QueryInfo| {
+        let swept = query.sql.contains("\"last_activity\" <")
+            || query.sql.contains("\"expiration\" <=")
+            || query.sql.contains("cache_locks");
+        if !swept {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
     });
     count
 }
