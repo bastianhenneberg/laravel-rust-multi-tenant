@@ -1011,7 +1011,7 @@ pub(crate) fn quote(name: &str) -> String {
 }
 
 /// `text` as a PostgreSQL string literal.
-fn literal(text: &str) -> String {
+pub(crate) fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 

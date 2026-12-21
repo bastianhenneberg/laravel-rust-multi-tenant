@@ -14,7 +14,7 @@ use laravel::queue::{Queueable, job};
 use laravel::time::Dates;
 
 use crate::connection;
-use crate::provision::{Lock, Provisioner, locked, note_failure, quote};
+use crate::provision::{Lock, Provisioner, literal, locked, note_failure, quote};
 use crate::refusal::{Refusal, Refused};
 use crate::scope::central;
 use crate::settings::Settings;
@@ -213,13 +213,22 @@ async fn finish(lock: &mut Lock, tenant: &Tenant) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Sets the tenant's database back as it was made. Its role owns it, so it may have changed what keeps a dump out or
-/// the database from being dropped: settings for every session there, a limit of connections, `CONNECT` taken from
-/// itself, or making it a template, which can't be dropped.
+/// Sets the tenant's database and role back as they were made. The role owns the database, so it may have changed
+/// what keeps a dump out or the database from being dropped: its own password, which the dump signs in with, settings
+/// for every session there, a limit of connections, `CONNECT` taken from itself, or making it a template, which can't
+/// be dropped. Its sessions end first, before they could change it again.
 async fn set_back(provisioner: &Provisioner, tenant: &Tenant) -> Result<(), String> {
     let database = quote(&tenant.database);
     let role = quote(&tenant.db_username);
     act_as_owner(provisioner, &role).await;
+    let verifier = postgres_protocol::password::scram_sha_256(tenant.db_password.as_bytes());
+    provisioner
+        .step(format!(
+            "ALTER ROLE {role} PASSWORD '{verifier}'; \
+             SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = {}",
+            literal(&tenant.db_username)
+        ))
+        .await?;
     provisioner
         .step(format!(
             "ALTER DATABASE {database} RESET ALL; \

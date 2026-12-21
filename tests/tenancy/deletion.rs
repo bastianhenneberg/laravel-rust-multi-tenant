@@ -4,6 +4,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use laravel::db::AssertSqlSafe;
 use laravel::event::{self, Dispatcher, Event};
 use laravel::process::Process;
 use laravel::testing::prelude::*;
@@ -207,6 +208,71 @@ async fn a_tenant_cant_keep_its_dump_out_by_limiting_or_revoking_connections(app
     limited.unwrap();
     revoked.unwrap();
     assert_eq!((dumps_of("limited").len(), dumps_of("revoked").len()), (1, 1));
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
+async fn a_tenant_cant_keep_its_dump_out_by_changing_its_password(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+
+    let (_, deleted) =
+        delete_after_its_own(&app, "repassworded", "ALTER ROLE CURRENT_USER PASSWORD 'its own now'").await;
+
+    assert!(deleted.is_ok(), "{deleted:?}");
+    assert_eq!(dumps_of("repassworded").len(), 1);
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
+async fn a_session_the_tenant_keeps_open_cant_hold_its_dump_back(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    suspended(&app, "holding").await;
+    let made = tenant("holding").await;
+    let as_tenant = common::as_role(&made.database, &made.db_username, &made.db_password);
+    common::sql(&as_tenant, "CREATE TABLE held (note text)".to_owned()).await;
+    as_tenant.disconnect();
+    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+    url.set_path(&made.database);
+    url.set_username(&made.db_username).unwrap();
+    url.set_password(Some(&made.db_password)).unwrap();
+    let mut session = std::process::Command::new("psql")
+        .args([url.as_str(), "-X", "-q", "-c"])
+        .arg("BEGIN; LOCK TABLE held IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(120)")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let admin = common::server("postgres");
+    let mut held = 0;
+    for _ in 0..500 {
+        held = admin
+            .query(AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database \
+                 WHERE datname = '{}' AND locktype = 'relation' AND mode = 'AccessExclusiveLock' AND granted",
+                made.database
+            )))
+            .scalar::<i64>()
+            .await
+            .unwrap()
+            .unwrap_or_default();
+        if held > 0 {
+            break;
+        }
+        laravel::task::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(held, 1, "the tenant's session holds its lock");
+
+    let deleted = laravel::task::select! {
+        deleted = laravel_rust_multi_tenant::delete("holding", "holding") => deleted,
+        () = laravel::task::sleep(std::time::Duration::from_secs(30)) => Err(laravel::abort_with(500, "the dump waited")),
+    };
+
+    let _ = session.kill();
+    let _ = session.wait();
+    assert!(deleted.is_ok(), "{deleted:?}");
+    assert_eq!(dumps_of("holding").len(), 1);
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
     provisioning.drop().await;
 }
