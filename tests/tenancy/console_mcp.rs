@@ -10,10 +10,10 @@ use laravel::testing::prelude::*;
 use laravel_rust_api_tokens::{Abilities, Ability, ApiTokensServiceProvider, HasApiTokens, USER};
 use laravel_rust_mcp_access::{Access, McpAccessServiceProvider, McpArea, McpHolder, NewToken, Notice, Reach, issue};
 use laravel_rust_multi_tenant::mcp::{TenantHolder, tools};
-use laravel_rust_multi_tenant::{DeleteTenant, ProvisionTenant, Tenant, TenantStatus, run};
+use laravel_rust_multi_tenant::{DeleteTenant, ProvisionTenant, Tenant, TenantDomain, TenantStatus, run};
 use serde_json::Value;
 
-use crate::common::{TestTenant, tenant_row};
+use crate::common::{CENTRAL, TestTenant, tenant_row};
 use crate::console::{self, CONFLICTING, User, beta_of, noted, saw_a_token, status_of};
 
 const NOT_FOUND: &str = "[mcp-access.not_found] Not found.";
@@ -461,6 +461,96 @@ async fn the_tools_add_domains_and_set_settings_as_the_pages_do(app: Application
     let actions: Vec<_> = noted().await.into_iter().map(|(action, ..)| action).collect();
     assert_eq!(actions, ["tenants.domain_added", "tenants.setting_changed"]);
     initech_tenant.drop().await;
+    Ok(())
+}
+
+/// Each change the pages refuse for the state the tenant or its domain is in, the tools refuse too, named by its field.
+#[laravel::test(app = create)]
+async fn the_tools_refuse_what_the_state_doesnt_allow_as_the_pages_do(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let token = token(&ada).await?;
+    let active = tenant_row("acme", TenantStatus::Active).await;
+    let suspended = tenant_row("globex", TenantStatus::Suspended).await;
+    let unproven = console::custom_domain(&active, "new.acme.test", false).await;
+    let proven = console::custom_domain(&active, "shop.acme.test", true).await;
+    let subdomain = TenantDomain::query()
+        .filter(TenantDomain::host.eq(format!("acme.{CENTRAL}")))
+        .first_or_fail()
+        .await?;
+    let made_primary = call(
+        &app,
+        &token,
+        "tenant_domain_primary",
+        json!({ "tenant": active.id, "domain": proven.id }),
+    )
+    .await;
+    assert_eq!(made_primary["isError"], json!(false), "{made_primary}");
+    let settings_tenant = TestTenant::at("hooli", "hooli.example.test", true).await;
+    let with_settings = settings_tenant.tenant.id;
+    let queue = queue::fake();
+    let noted_before = noted().await.len();
+
+    for (tool, arguments, field) in [
+        ("tenant_suspend", json!({ "tenant": suspended.id }), "tenant"),
+        ("tenant_activate", json!({ "tenant": active.id }), "tenant"),
+        (
+            "tenant_delete",
+            json!({ "tenant": active.id, "confirmation": "acme" }),
+            "tenant",
+        ),
+        (
+            "tenant_domain_primary",
+            json!({ "tenant": active.id, "domain": unproven.id }),
+            "domain",
+        ),
+        (
+            "tenant_domain_remove",
+            json!({ "tenant": active.id, "domain": proven.id }),
+            "domain",
+        ),
+        (
+            "tenant_domain_remove",
+            json!({ "tenant": active.id, "domain": subdomain.id }),
+            "domain",
+        ),
+        (
+            "tenant_domain_check",
+            json!({ "tenant": active.id, "domain": subdomain.id }),
+            "domain",
+        ),
+        (
+            "tenant_setting_change",
+            json!({ "tenant": with_settings, "setting": "beta", "value": "maybe" }),
+            "value",
+        ),
+        (
+            "tenant_setting_change",
+            json!({ "tenant": with_settings, "setting": "gamma", "value": "on" }),
+            "value",
+        ),
+    ] {
+        let refused = call(&app, &token, tool, arguments.clone()).await;
+        assert_eq!(refused["isError"], json!(true), "{tool} {arguments}");
+        assert!(
+            refused["structuredContent"]["errors"][field][0].is_string(),
+            "{tool} {arguments}: {refused}"
+        );
+    }
+
+    assert_eq!(status_of(active.id).await, TenantStatus::Active);
+    assert_eq!(status_of(suspended.id).await, TenantStatus::Suspended);
+    for domain in [&unproven, &proven, &subdomain] {
+        assert!(
+            TenantDomain::query().find(domain.id).await?.is_some(),
+            "{} stays",
+            domain.host
+        );
+    }
+    assert_eq!(active.primary_host().await?.as_deref(), Some("shop.acme.test"));
+    assert!(!beta_of("hooli"));
+    queue.assert_nothing_pushed();
+    assert_eq!(noted().await.len(), noted_before, "nothing refused is noted");
+    settings_tenant.drop().await;
     Ok(())
 }
 
