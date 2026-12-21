@@ -4,6 +4,7 @@
 mod boot;
 mod common;
 mod console;
+mod console_budgets;
 #[cfg(feature = "mcp")]
 mod console_mcp;
 mod console_noted;
