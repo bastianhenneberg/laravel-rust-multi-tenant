@@ -28,6 +28,12 @@ const DUMP_PARAMETERS: [&str; 5] = ["host", "port", "sslmode", "sslrootcert", "a
 /// certificates, and the language of its messages.
 const DUMP_ENVIRONMENT: [&str; 5] = ["PATH", "HOME", "LANG", "LC_ALL", "LC_MESSAGES"];
 
+/// What every dump's session starts with, before the settings of the tenant's role, which it sets itself: a library
+/// to load that isn't there would keep `pg_dump` out. The others are those a restore starts with; each is known to
+/// every PostgreSQL still supported, as an unknown one would refuse the session. `pg_dump` sets its own timeouts.
+const DUMP_OPTIONS: &str = "-c local_preload_libraries= -c role=none -c default_transaction_read_only=off \
+     -c statement_timeout=0 -c lock_timeout=0 -c idle_in_transaction_session_timeout=0";
+
 /// At most this many dumps of one slug in one second; the next one is refused.
 const DUMPS_A_SECOND: u32 = 100;
 
@@ -132,7 +138,11 @@ async fn erase(id: i64) -> laravel::Result<()> {
             return Ok(());
         }
         let dumped = if provisioner.database_exists(&tenant.database).await? {
-            match dump(&tenant, &settings).await {
+            let attempt = match set_back(&provisioner, &tenant).await {
+                Ok(()) => dump(&tenant, &settings).await,
+                Err(reason) => Err(format!("it couldn't be set back as it was made: {reason}")),
+            };
+            match attempt {
                 Ok(file) => Some(file),
                 // An earlier try was stopped while it dropped the database, which the server went on dropping.
                 Err(_) if !provisioner.database_exists(&tenant.database).await? => None,
@@ -203,12 +213,32 @@ async fn finish(lock: &mut Lock, tenant: &Tenant) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Sets the tenant's database back as it was made. Its role owns it, so it may have changed what keeps a dump out or
+/// the database from being dropped: settings for every session there, a limit of connections, `CONNECT` taken from
+/// itself, or making it a template, which can't be dropped.
+async fn set_back(provisioner: &Provisioner, tenant: &Tenant) -> Result<(), String> {
+    let database = quote(&tenant.database);
+    let role = quote(&tenant.db_username);
+    act_as_owner(provisioner, &role).await;
+    provisioner
+        .step(format!(
+            "ALTER DATABASE {database} RESET ALL; \
+             ALTER DATABASE {database} WITH ALLOW_CONNECTIONS true IS_TEMPLATE false CONNECTION LIMIT -1; \
+             GRANT CONNECT ON DATABASE {database} TO {role}"
+        ))
+        .await
+}
+
+/// Changing or dropping a database takes acting as its owner.
+async fn act_as_owner(provisioner: &Provisioner, role: &str) {
+    let _ = provisioner.step(format!("GRANT {role} TO CURRENT_USER")).await;
+}
+
 /// Drops the tenant's database, which its connections can't keep open, then its role; what was left, if anything.
 async fn drop_all(provisioner: &Provisioner, tenant: &Tenant) -> Result<(), String> {
     let database = quote(&tenant.database);
     let role = quote(&tenant.db_username);
-    // Dropping a database takes acting as its owner.
-    let _ = provisioner.step(format!("GRANT {role} TO CURRENT_USER")).await;
+    act_as_owner(provisioner, &role).await;
     provisioner
         .step(format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
         .await
@@ -254,6 +284,7 @@ async fn dump(tenant: &Tenant, settings: &Settings) -> Result<PathBuf, String> {
         .without_inheriting_env()
         .envs(inherited)
         .env("PGPASSWORD", tenant.db_password.as_str())
+        .env("PGOPTIONS", DUMP_OPTIONS)
         .forever()
         .run()
         .await;

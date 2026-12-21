@@ -156,6 +156,98 @@ async fn a_tenant_whose_dump_fails_is_suspended_again_with_why_and_nothing_dropp
     provisioning.drop().await;
 }
 
+/// Makes the suspended tenant `slug`, runs `statement` as its role in its database, then deletes it; the tenant as it
+/// was before the delete, and whether the delete succeeded.
+async fn delete_after_its_own(app: &Application, slug: &str, statement: &str) -> (Tenant, laravel::Result<()>) {
+    suspended(app, slug).await;
+    let made = tenant(slug).await;
+    let as_tenant = common::as_role(&made.database, &made.db_username, &made.db_password);
+    common::sql(
+        &as_tenant,
+        statement.replace("{database}", &format!("\"{}\"", made.database)),
+    )
+    .await;
+    as_tenant.disconnect();
+
+    let deleted = laravel_rust_multi_tenant::delete(slug, slug).await;
+    (made, deleted)
+}
+
+#[laravel::test(app = common::with_deleting)]
+async fn a_tenant_cant_keep_its_dump_out_with_settings_of_its_own(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+
+    let (made, deleted) = delete_after_its_own(
+        &app,
+        "preloading",
+        "ALTER DATABASE {database} SET local_preload_libraries = 'nowhere'; \
+         ALTER ROLE CURRENT_USER SET local_preload_libraries = 'nowhere'",
+    )
+    .await;
+
+    deleted.unwrap();
+    assert_eq!(dumps_of("preloading").len(), 1);
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
+    assert!(!opens(&made.database, &made.db_username, &made.db_password).await);
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
+async fn a_tenant_cant_keep_its_dump_out_by_limiting_or_revoking_connections(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+
+    let (_, limited) = delete_after_its_own(&app, "limited", "ALTER DATABASE {database} CONNECTION LIMIT 0").await;
+    let (_, revoked) = delete_after_its_own(
+        &app,
+        "revoked",
+        "REVOKE CONNECT ON DATABASE {database} FROM PUBLIC, CURRENT_USER",
+    )
+    .await;
+
+    limited.unwrap();
+    revoked.unwrap();
+    assert_eq!((dumps_of("limited").len(), dumps_of("revoked").len()), (1, 1));
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
+async fn a_tenant_cant_keep_its_database_from_being_dropped_by_making_it_a_template(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+
+    let (_, deleted) = delete_after_its_own(&app, "templated", "ALTER DATABASE {database} IS_TEMPLATE true").await;
+
+    deleted.unwrap();
+    assert_eq!(dumps_of("templated").len(), 1);
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
+async fn a_table_that_forces_row_security_on_its_owner_fails_the_dump_and_keeps_the_tenant(app: Application) {
+    let events = event::fake();
+    let provisioning = Provisioning::make(&app).await;
+
+    let (made, deleted) = delete_after_its_own(
+        &app,
+        "forced",
+        "CREATE TABLE hidden (note text); ALTER TABLE hidden ENABLE ROW LEVEL SECURITY; \
+         ALTER TABLE hidden FORCE ROW LEVEL SECURITY",
+    )
+    .await;
+
+    assert_eq!(deleted.unwrap_err().status(), 500);
+    let forced = tenant("forced").await;
+    assert_eq!(forced.status, TenantStatus::Suspended);
+    let failure = forced.failure.expect("why it failed");
+    assert!(failure.contains("row-level security"), "{failure}");
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
+    assert!(opens(&made.database, &made.db_username, &made.db_password).await);
+    assert_eq!(dumps_of("forced").len(), 0);
+    events.assert_not_dispatched::<TenantDeleted>();
+    provisioning.drop().await;
+}
+
 #[laravel::test(app = common::with_deleting)]
 async fn a_queued_delete_answers_404_at_once_and_is_done_by_the_central_worker(app: Application) {
     let provisioning = Provisioning::make(&app).await;

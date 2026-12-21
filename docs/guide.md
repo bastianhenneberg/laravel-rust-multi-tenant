@@ -303,11 +303,17 @@ session whose signed-in user has at most the tenant's rights, such as the tenant
 `SET SESSION AUTHORIZATION` in a superuser's session is no line: the dump can reset either and act as the superuser.
 
 The tenant's role owns its database, so at any time it can change what every session there starts with
-(`ALTER DATABASE … SET role` or `default_transaction_read_only`), lower its `CONNECTION LIMIT` or take `CONNECT` away,
-also from itself. Undo that from another database, such as the maintenance database `postgres`
-(`ALTER DATABASE <database> RESET ALL`, `CONNECTION LIMIT -1`, `GRANT CONNECT`), or override the settings for one
-session with its start options (`PGOPTIONS='-c role=… -c default_transaction_read_only=off'`). The package drops a
-tenant's database from the central one, which these settings don't reach.
+(`ALTER DATABASE … SET role` or `default_transaction_read_only`, or a `local_preload_libraries` that isn't there, which
+keeps every session out), lower its `CONNECTION LIMIT`, take `CONNECT` away, also from itself, or make the database a
+template, which can't be dropped. Undo that from another database, such as the maintenance database `postgres`
+(`ALTER DATABASE <database> RESET ALL`, `WITH IS_TEMPLATE false CONNECTION LIMIT -1`, `GRANT CONNECT`), or override the
+settings for one session with its start options (`PGOPTIONS='-c local_preload_libraries= -c role=none
+-c default_transaction_read_only=off'`). Deleting does both: it sets the database back as it was made, from the
+central database, then starts `pg_dump` with such options, which also go before what the role sets for itself
+(`ALTER ROLE … SET`). One thing the tenant can still do stops the dump: a table with `FORCE ROW LEVEL SECURITY`, which
+holds also for its owner, and `pg_dump` refuses to dump only the rows a policy lets through. The deletion then fails
+as above, and the tenant stays suspended with "row-level security" in its failure; remove the policy's force as a
+superuser (`ALTER TABLE … NO FORCE ROW LEVEL SECURITY`) and delete it again.
 
 The application doesn't start when the folder is its base path or a folder above it, `storage` itself, or in a folder it
 serves over HTTP: `public`, or a local disk with a mount (`public` and `local` by default; `local` only with signed
