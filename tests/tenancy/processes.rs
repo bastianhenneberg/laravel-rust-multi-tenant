@@ -131,18 +131,19 @@ async fn requested_at(tenant: &TestTenant) -> Option<Timestamp> {
 }
 
 /// The marker is written in the background after the job was queued.
-async fn wait_for_request(tenant: &TestTenant) -> Option<Timestamp> {
-    wait_for(|| requested_at(tenant)).await
+async fn wait_for_request(tenant: &TestTenant) -> Timestamp {
+    wait_for(|| requested_at(tenant), "queueing marks the tenant").await
 }
 
-async fn wait_for<T, F: Future<Output = Option<T>>>(check: impl Fn() -> F) -> Option<T> {
+/// What `check` finds within a second; fails the test with `goal` when it finds nothing.
+async fn wait_for<T, F: Future<Output = Option<T>>>(check: impl Fn() -> F, goal: &str) -> T {
     for _ in 0..50 {
         if let Some(found) = check().await {
-            return Some(found);
+            return found;
         }
         laravel::task::sleep(std::time::Duration::from_millis(20)).await;
     }
-    None
+    panic!("waited a second in vain: {goal}")
 }
 
 async fn set_request(tenant: &TestTenant, at: Option<Timestamp>) {
@@ -233,7 +234,7 @@ async fn a_job_queued_as_a_tenant_runs_in_the_tenants_process(app: Application) 
     .unwrap()
     .unwrap();
 
-    assert!(wait_for_request(&acme).await.is_some(), "queueing marks the tenant");
+    wait_for_request(&acme).await;
     assert_eq!(requested_at(&globex).await, None);
     bounded(app.command("tenants:work --stop-when-empty"))
         .await
@@ -354,8 +355,11 @@ async fn a_delayed_job_has_its_tenant_looked_at_when_it_is_due(app: Application)
     .await
     .unwrap()
     .unwrap();
-    let asked = wait_for(|| async { requested_at(&acme).await.filter(|at| *at <= Timestamp::now()) }).await;
-    assert!(asked.is_some(), "a job due now moves the noted time forward");
+    wait_for(
+        || async { requested_at(&acme).await.filter(|at| *at <= Timestamp::now()) },
+        "a job due now moves the noted time forward",
+    )
+    .await;
     acme.drop().await;
     central.drop().await;
 }
