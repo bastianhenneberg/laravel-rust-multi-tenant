@@ -142,6 +142,9 @@ async fn erase(id: i64) -> laravel::Result<()> {
                 Ok(()) => dump(&tenant, &settings).await,
                 Err(reason) => Err(format!("it couldn't be set back as it was made: {reason}")),
             };
+            if attempt.is_err() {
+                give_up(&provisioner, &tenant).await;
+            }
             match attempt {
                 Ok(file) => Some(file),
                 // An earlier try was stopped while it dropped the database, which the server went on dropping.
@@ -241,6 +244,13 @@ async fn set_back(provisioner: &Provisioner, tenant: &Tenant) -> Result<(), Stri
 /// Changing or dropping a database takes acting as its owner.
 async fn act_as_owner(provisioner: &Provisioner, role: &str) {
     let _ = provisioner.step(format!("GRANT {role} TO CURRENT_USER")).await;
+}
+
+/// Stops acting as the tenant's role, as making the tenant does, once it stays suspended; dropping it later takes the
+/// role on again. Whether that worked changes nothing for the tenant, which stays suspended with why either way.
+async fn give_up(provisioner: &Provisioner, tenant: &Tenant) {
+    let role = quote(&tenant.db_username);
+    let _ = provisioner.step(format!("REVOKE {role} FROM CURRENT_USER")).await;
 }
 
 /// Drops the tenant's database, which its connections can't keep open, then its role; what was left, if anything.

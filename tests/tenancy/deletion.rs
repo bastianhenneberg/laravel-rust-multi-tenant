@@ -315,6 +315,24 @@ async fn a_table_that_forces_row_security_on_its_owner_fails_the_dump_and_keeps_
 }
 
 #[laravel::test(app = common::with_deleting)]
+async fn a_dump_that_fails_leaves_the_provisioning_role_unable_to_act_as_the_tenants(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+
+    let (made, deleted) = delete_after_its_own(
+        &app,
+        "unshared",
+        "CREATE TABLE hidden (note text); ALTER TABLE hidden ENABLE ROW LEVEL SECURITY; \
+         ALTER TABLE hidden FORCE ROW LEVEL SECURITY",
+    )
+    .await;
+
+    assert_eq!(deleted.unwrap_err().status(), 500);
+    assert_eq!(tenant("unshared").await.status, TenantStatus::Suspended);
+    assert!(!provisioning.acts_as(&made.db_username).await);
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
 async fn a_queued_delete_answers_404_at_once_and_is_done_by_the_central_worker(app: Application) {
     let provisioning = Provisioning::make(&app).await;
     suspended(&app, "queued").await;

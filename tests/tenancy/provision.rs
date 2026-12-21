@@ -121,6 +121,20 @@ impl Provisioning {
         common::sql(&admin, format!("DROP ROLE {}", self.role)).await;
     }
 
+    /// Whether the provisioning role may act as `role`, as it does while it is the role's owner; having made the role,
+    /// it is always a member that may only administer it.
+    pub(crate) async fn acts_as(&self, role: &str) -> bool {
+        common::server("postgres")
+            .query(AssertSqlSafe(format!(
+                "SELECT pg_has_role('{}', '{role}', 'SET')",
+                self.role
+            )))
+            .scalar::<bool>()
+            .await
+            .unwrap()
+            .unwrap_or_default()
+    }
+
     pub(crate) async fn databases(&self) -> i64 {
         self.count("pg_database", "datname").await
     }
