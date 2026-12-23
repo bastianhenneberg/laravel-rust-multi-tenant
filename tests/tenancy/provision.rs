@@ -216,6 +216,15 @@ pub(crate) async fn tenant(slug: &str) -> Tenant {
         .expect("the tenant is there")
 }
 
+/// What the server answers to `sql` about its catalog, as its superuser.
+async fn server_says(sql: String) -> Option<bool> {
+    common::server("postgres")
+        .query(AssertSqlSafe(sql))
+        .scalar::<bool>()
+        .await
+        .unwrap()
+}
+
 async fn tenants() -> i64 {
     db::query!("SELECT COUNT(*) FROM tenants")
         .scalar::<i64>()
@@ -451,6 +460,8 @@ async fn a_database_of_the_name_that_exists_already_is_left_as_it_is(app: Applic
 
     assert_eq!(tenants().await, 0);
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 0));
+    let owner = format!("SELECT pg_get_userbyid(datdba) = current_user FROM pg_database WHERE datname = '{name}'");
+    assert_eq!(server_says(owner).await, Some(true), "still the server's own");
     provisioning.drop().await;
 }
 
@@ -470,6 +481,12 @@ async fn a_role_of_the_name_that_exists_already_is_left_as_it_is(app: Applicatio
 
     assert_eq!(tenants().await, 0);
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 1));
+    let login = format!("SELECT rolcanlogin FROM pg_roles WHERE rolname = '{name}'");
+    assert_eq!(
+        server_says(login).await,
+        Some(false),
+        "still without a login, as it was made"
+    );
     provisioning.drop().await;
 }
 

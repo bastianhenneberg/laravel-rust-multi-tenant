@@ -241,7 +241,15 @@ pub fn provisioning(provider: TenancyServiceProvider) -> TenancyServiceProvider 
 
 /// The application of [`with_processes_through`] before it is made, for a test that adds to it.
 pub fn processes_app(before: &str, adjust: fn(TenancyServiceProvider) -> TenancyServiceProvider) -> ApplicationBuilder {
-    let url = std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL");
+    processes_app_at(&database_url(), before, adjust)
+}
+
+/// [`processes_app`] on the server of `url`, which may stand in front of the one at `DATABASE_URL`.
+pub fn processes_app_at(
+    url: &str,
+    before: &str,
+    adjust: fn(TenancyServiceProvider) -> TenancyServiceProvider,
+) -> ApplicationBuilder {
     let base = url.rsplit_once('/').expect("DATABASE_URL names a database").0;
     let program = std::env::current_exe().expect("the test program has a path");
     let script = format!("{before}\nTENANCY_TEST_COMMAND=\"$*\" exec {CHILD}");
@@ -258,8 +266,13 @@ pub fn processes_app(before: &str, adjust: fn(TenancyServiceProvider) -> Tenancy
     .with_env("DATABASE_URL", format!("{base}/{central}"))
     .with_env(
         "TENANCY_PROVISION_DATABASE_URL",
-        provisioning_url(&provisioner(&central), &central),
+        provisioning_url_at(url, &provisioner(&central), &central),
     )
+}
+
+/// The URL of the tests' server.
+pub fn database_url() -> String {
+    std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL")
 }
 
 /// The test program as `processes::child`, the tenant's process, in a shell line that sets `TENANCY_TEST_COMMAND`.
@@ -272,7 +285,12 @@ pub fn provisioner(central: &str) -> String {
 
 /// The provisioning connection as `role`, to the central database `central`.
 pub fn provisioning_url(role: &str, central: &str) -> String {
-    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL")).unwrap();
+    provisioning_url_at(&database_url(), role, central)
+}
+
+/// [`provisioning_url`] on the server of `server`.
+fn provisioning_url_at(server: &str, role: &str, central: &str) -> String {
+    let mut url = url::Url::parse(server).unwrap();
     url.set_username(role).unwrap();
     url.set_password(Some(PROVISIONER_PASSWORD)).unwrap();
     url.set_path(central);

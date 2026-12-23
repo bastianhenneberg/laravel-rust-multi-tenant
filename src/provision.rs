@@ -592,20 +592,28 @@ impl Plan {
     ) -> laravel::Result<()> {
         let role = quote(&self.name);
         let verifier = postgres_protocol::password::scram_sha_256(tenant.db_password.as_bytes());
-        provisioner
+        let there_before = provisioner.role_exists(&self.name).await?;
+        let created = provisioner
             .step(format!(
                 "CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS \
                  PASSWORD '{verifier}'"
             ))
-            .await
-            .map_err(|reason| laravel::abort_with(500, format!("its role couldn't be made: {reason}")))?;
+            .await;
+        // laravel-rust 0.5 runs a statement once more on a new connection when the old one drops: if the role was made
+        // before the reply was lost, the second run finds it. It is the tenant's only if it wasn't there before, as
+        // read under the lock; one that was is never taken, nor removed on the way back.
+        if let Err(reason) = created
+            && (there_before || !provisioner.role_exists(&self.name).await?)
+        {
+            return Err(laravel::abort_with(500, format!("its role couldn't be made: {reason}")));
+        }
         made.role = true;
         // The provisioning role acts as the tenant's while it makes the database the role's and closes it to others.
         provisioner
             .step(format!("GRANT {role} TO CURRENT_USER"))
             .await
             .map_err(|reason| laravel::abort_with(500, format!("its role couldn't be taken on: {reason}")))?;
-        let database = make_database(provisioner, &role, made).await;
+        let database = make_database(provisioner, &self.name, made).await;
         let given_up = provisioner.step(format!("REVOKE {role} FROM CURRENT_USER")).await;
         database?;
         given_up.map_err(|reason| laravel::abort_with(500, format!("its role couldn't be given up: {reason}")))?;
@@ -642,12 +650,20 @@ fn failed(what: &str, reason: Option<String>) -> String {
     }
 }
 
-/// The tenant's database, owned by its role and closed to every other.
-async fn make_database(provisioner: &Provisioner, role: &str, made: &mut Made) -> laravel::Result<()> {
-    provisioner
-        .step(format!("CREATE DATABASE {role} OWNER {role}"))
-        .await
-        .map_err(|reason| laravel::abort_with(500, format!("its database couldn't be made: {reason}")))?;
+/// The tenant's database `name`, owned by its role of the same name, which this run made, and closed to every other.
+async fn make_database(provisioner: &Provisioner, name: &str, made: &mut Made) -> laravel::Result<()> {
+    let role = quote(name);
+    let created = provisioner.step(format!("CREATE DATABASE {role} OWNER {role}")).await;
+    // As with the role, a second run finds the database the first made before its reply was lost. Only the role this
+    // run made owns it then; a database of that name owned by anyone else is never taken, nor removed on the way back.
+    if let Err(reason) = created
+        && !provisioner.owns(name, name).await?
+    {
+        return Err(laravel::abort_with(
+            500,
+            format!("its database couldn't be made: {reason}"),
+        ));
+    }
     made.database = true;
     provisioner
         .step(format!("REVOKE CONNECT, TEMPORARY ON DATABASE {role} FROM PUBLIC"))

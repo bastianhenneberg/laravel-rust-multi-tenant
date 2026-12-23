@@ -12,6 +12,7 @@ mod deletion;
 mod dns;
 mod domains;
 mod identify;
+mod lost_reply;
 mod processes;
 mod provision;
 mod scope;
