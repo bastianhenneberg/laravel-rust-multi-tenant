@@ -484,8 +484,6 @@ async fn the_central_scheduler_checks_the_domains(app: Application) {
         .assert_output_contains("tenants:domains:check");
 }
 
-// The scheduler runs a task deep in its own frames, which in a debug build take most of a test thread's 2 MiB: the
-// check has to run in a task of its own to prove the domain.
 #[laravel::test(app = common::with_dns)]
 async fn the_scheduler_proves_a_domain_that_is_due(app: Application) {
     tenant_row("acme", TenantStatus::Active).await;

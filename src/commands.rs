@@ -4,7 +4,6 @@ use laravel::console::{Console, command};
 use laravel::db;
 
 use crate::domains::{self, Verification};
-use crate::framework_gaps::own_task::in_own_task;
 use crate::scope::central;
 use crate::settings::Settings;
 use crate::{DomainKind, Tenant, TenantDomain, TenantStatus};
@@ -208,18 +207,13 @@ async fn check_domains(
     console: &mut Console,
 ) -> laravel::Result<u8> {
     let checked = if let Some(host) = host {
-        let Some(checked) = in_own_task({
-            let host = host.clone();
-            move || check_claims_to(host)
-        })
-        .await?
-        else {
+        let Some(checked) = check_claims_to(host.clone()).await? else {
             console.error(format!("`{host}` is no customer's domain."));
             return Ok(1);
         };
         checked
     } else {
-        let run = in_own_task(check_due).await?;
+        let run = check_due().await?;
         if run.dropped > 0 {
             console.info(format!("{} claims whose time ran out were dropped.", run.dropped));
         }

@@ -11,7 +11,7 @@
 //! as the language a request chose, which is the task's own. Not the request's signed-in account, its session or its
 //! token: an account of the application's own hosts is nobody in the tenant's database.
 //!
-//! laravel-rust 0.4 makes such a context only for its own crates, through `laravel_core::context::Internals`, which the
+//! laravel-rust 0.5 makes such a context only for its own crates, through `laravel_core::context::Internals`, which the
 //! `laravel` crate doesn't export; this package reaches it through a dependency on the core crate, `laravel-rust-core`,
 //! of the very version the framework pins. Once laravel-rust offers it, such as `Context::fresh()` or an
 //! `Application::scope` that needs no `Application`, call that here and drop the dependency.
