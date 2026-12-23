@@ -1,6 +1,6 @@
 # Requirements
 
-- Laravel for Rust 0.4 with PostgreSQL. `DATABASE_URL` names the central database, a URL with the `postgres` scheme.
+- Laravel for Rust 0.5 with PostgreSQL. `DATABASE_URL` names the central database, a URL with the `postgres` scheme.
 - The session, the default cache store, the default queue connection (or `sync`), the feature store and the default
   workflow store on the database, none of them on a connection of its own; `SESSION_DOMAIN` unset; broadcasting `log` or
   off.
@@ -429,7 +429,7 @@ With the feature `mcp`, `mcp::tools::<Holder>(area)` hands the same actions to l
 (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`,
 `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`),
 through the same functions, for the same people (`mcp::TenantHolder`): each asks `may_operate_tenants` before it reads
-its arguments, and in a tenant's scope the tools are switched off. It runs on laravel-rust-mcp-access 0.11, which runs a
+its arguments, and in a tenant's scope the tools are switched off. It runs on laravel-rust-mcp-access 0.12, which runs a
 writing call again when the database ends it for a conflict with another: what a tool does is written to the central
 database in the call's transaction, so a call run again does nothing twice, and `tenant_setting_change`, which writes to
 the tenant's database, sets the same value again.
@@ -513,7 +513,7 @@ the role's password from `DATABASE_URL` in its environment, which only the same 
 
 # Framework gaps
 
-Some of what tenants need, Laravel for Rust 0.4 doesn't offer yet. The package stands in for each in one file under
+Some of what tenants need, Laravel for Rust 0.5 doesn't offer yet. The package stands in for each in one file under
 `src/framework_gaps/`, which says what replaces it once the framework does:
 
 | Gap | Stand-in today |

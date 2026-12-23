@@ -29,7 +29,7 @@ PostgreSQL only.
 
 ## Quick start
 
-Laravel for Rust 0.4 · Rust 1.99. You need PostgreSQL, with the session, the cache, the queue and the other stores the
+Laravel for Rust 0.5 · Rust 1.99. You need PostgreSQL, with the session, the cache, the queue and the other stores the
 guide lists on the database, and, to make tenants, a second role that may create databases and roles: its URL,
 `TENANCY_PROVISION_DATABASE_URL`, goes only to the processes that make tenants, never into `.env`.
 
@@ -76,7 +76,7 @@ This package goes another way: PostgreSQL only, a database role per tenant so th
 still can't read another tenant, a refusal to start with any store tenants would share, and customers' own domains with
 on-demand certificates.
 
-Some of what tenants need, Laravel for Rust 0.4 doesn't offer yet. The package stands in for each gap in one file under
+Some of what tenants need, Laravel for Rust 0.5 doesn't offer yet. The package stands in for each gap in one file under
 `src/framework_gaps/`, and one of them uses a type of the framework's core crate, `laravel-rust-core`, that the
 `laravel` crate doesn't export. An update of the framework can break it until the gap closes.
 

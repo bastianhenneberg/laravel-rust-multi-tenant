@@ -31,7 +31,7 @@ Nur PostgreSQL.
 
 ## Schnellstart
 
-Laravel for Rust 0.4 · Rust 1.99. Du brauchst PostgreSQL, mit Sitzung, Cache, Queue und den übrigen Speichern, die die
+Laravel for Rust 0.5 · Rust 1.99. Du brauchst PostgreSQL, mit Sitzung, Cache, Queue und den übrigen Speichern, die die
 Anleitung nennt, auf der Datenbank, und zum Anlegen von Mandanten eine zweite Rolle, die Datenbanken und Rollen anlegen
 darf: Ihre URL, `TENANCY_PROVISION_DATABASE_URL`, bekommen nur die Prozesse, die Mandanten anlegen, nie die `.env`.
 
@@ -79,7 +79,7 @@ Dieses Paket geht einen anderen Weg: nur PostgreSQL, eine Datenbankrolle je Mand
 vorbeirutscht, trotzdem keinen anderen Mandanten liest, kein Start mit einem Speicher, den Mandanten teilen würden, und
 eigene Domains der Kunden mit Zertifikaten bei Bedarf.
 
-Manches, was Mandanten brauchen, bietet Laravel for Rust 0.4 noch nicht. Das Paket springt für jede Lücke in einer Datei
+Manches, was Mandanten brauchen, bietet Laravel for Rust 0.5 noch nicht. Das Paket springt für jede Lücke in einer Datei
 unter `src/framework_gaps/` ein, und eine davon nutzt einen Typ aus dem Core-Crate des Frameworks,
 `laravel-rust-core`, den das Crate `laravel` nicht exportiert. Ein Update des Frameworks kann das brechen, bis die Lücke
 geschlossen ist.

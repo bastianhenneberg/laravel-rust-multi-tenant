@@ -3,6 +3,32 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.5.0 – 2026-12-23
+
+The package runs on `laravel-rust` 0.5, with `laravel-rust-mcp-access` 0.12 for the `mcp` feature, and a lost
+connection while a tenant's role or database is made no longer stops the tenant.
+
+### Upgrading
+
+This release requires laravel-rust 0.5. Upgrade the application to laravel-rust 0.5 first, as its `docs/upgrade.md`
+describes, and raise this dependency to `0.5` in the same step, with `laravel-rust-mcp-access` 0.12 if the application
+uses `mcp`: an application on laravel-rust 0.5 can't use a package built for 0.4. With `ui`, raise
+`laravel-rust-wayfinder` to 0.5 as well and run `laravel multi-tenant:ui`. The package depends on the framework's core
+of the version laravel-rust 0.5 pins, 0.5.0. Nothing else changes for an application.
+
+### Fixed
+
+- A lost connection while a tenant's role or database is made doesn't stop the tenant. laravel-rust 0.5 runs a
+  statement once more on a new connection when the old one drops, and the second `CREATE` found what the first had
+  made: the run stopped, and the role it had made stayed behind. The run now takes the role as the tenant's when no
+  role of that name was there before, and the database when the role it just made owns it. A role or database of that
+  name made by anyone else still stops the run and is left as it is.
+
+### Changed
+
+- `tenants:domains:check` checks in the command itself again instead of in a task it started for that. laravel-rust
+  0.5 keeps large futures off the stack in debug builds, so a scheduled run no longer overflows it.
+
 ## 0.4.4 – 2026-12-21
 
 What a tenant set up beforehand can no longer keep its own deletion from dumping or dropping its database.
