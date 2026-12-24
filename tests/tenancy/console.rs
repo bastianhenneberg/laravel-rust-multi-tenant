@@ -446,6 +446,27 @@ async fn a_new_tenant_is_queued_for_the_central_worker_and_noted(app: Applicatio
     Ok(())
 }
 
+/// The console in an application whose language is German.
+fn in_german() -> Application {
+    configure().with_env("APP_LOCALE", "de").create()
+}
+
+#[laravel::test(app = in_german)]
+async fn a_refusal_is_in_the_language_of_the_application(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+
+    let refused = json_client(app.post("/admin/tenants").acting_as(&ada))
+        .json(json!({ "slug": "admin", "name": "Admin" }))
+        .await;
+
+    refused.assert_unprocessable();
+    assert_eq!(
+        refused.json()["errors"]["slug"][0],
+        json!("Dieses Kürzel ist reserviert.")
+    );
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn what_cant_be_taken_is_named_by_its_field_and_nothing_is_made(app: Application) -> laravel::Result<()> {
     let ada = User::operator().await?;
@@ -458,47 +479,55 @@ async fn what_cant_be_taken_is_named_by_its_field_and_nothing_is_made(app: Appli
         (
             json!({ "slug": "admin", "name": "Admin" }),
             "slug",
-            Some("tenants.refused.slug_reserved"),
+            Some("This slug is reserved."),
         ),
         (
             json!({ "slug": "Glo bex", "name": "Globex" }),
             "slug",
-            Some("tenants.refused.slug_characters"),
+            Some("The slug may hold only a to z, 0 to 9 and -."),
         ),
         (
             json!({ "slug": "acme", "name": "Acme again" }),
             "slug",
-            Some("tenants.refused.slug_taken"),
+            Some("A tenant with this slug exists already."),
         ),
         (
             json!({ "slug": "globex", "name": "Glo\u{0}bex" }),
             "name",
-            Some("tenants.refused.name_characters"),
+            Some(
+                "The name can't hold characters that aren't shown as text, such as control characters, line breaks or ones that turn the direction of the text.",
+            ),
         ),
         (
             json!({ "slug": "globex", "name": "Globex \u{202E}HbmG" }),
             "name",
-            Some("tenants.refused.name_characters"),
+            Some(
+                "The name can't hold characters that aren't shown as text, such as control characters, line breaks or ones that turn the direction of the text.",
+            ),
         ),
         (
             json!({ "slug": "globex", "name": "Globex\u{2028}GmbH" }),
             "name",
-            Some("tenants.refused.name_characters"),
+            Some(
+                "The name can't hold characters that aren't shown as text, such as control characters, line breaks or ones that turn the direction of the text.",
+            ),
         ),
         (
             json!({ "slug": "globex", "name": "\u{3164}" }),
             "name",
-            Some("tenants.refused.name_characters"),
+            Some(
+                "The name can't hold characters that aren't shown as text, such as control characters, line breaks or ones that turn the direction of the text.",
+            ),
         ),
         (
             json!({ "slug": "globex", "name": "\u{2800}" }),
             "name",
-            Some("tenants.refused.name_length"),
+            Some("The name needs 1 to 255 characters."),
         ),
         (
             json!({ "slug": "globex", "name": "\u{2800} \u{2800}" }),
             "name",
-            Some("tenants.refused.name_length"),
+            Some("The name needs 1 to 255 characters."),
         ),
         (
             json!({ "slug": "globex", "name": "\u{3000}\u{2003}\t\u{A0}" }),
@@ -508,7 +537,7 @@ async fn what_cant_be_taken_is_named_by_its_field_and_nothing_is_made(app: Appli
         (
             json!({ "slug": "globex", "name": "Globex", "admin": "not an address" }),
             "admin",
-            Some("tenants.refused.admin_address"),
+            Some("This isn't an email address."),
         ),
     ] {
         let response = json_client(app.post("/admin/tenants").acting_as(&ada)).json(body).await;
@@ -597,7 +626,10 @@ async fn a_suspended_tenant_is_deleted_on_the_central_worker_once_its_slug_confi
 
     for (confirmation, error) in [
         (json!({}), None),
-        (json!({ "confirmation": "acm" }), Some("tenants.refused.confirmation")),
+        (
+            json!({ "confirmation": "acm" }),
+            Some("Type the tenant's slug exactly."),
+        ),
     ] {
         let refused = json_client(app.delete(&path).acting_as(&ada)).json(confirmation).await;
         refused.assert_unprocessable();
@@ -736,11 +768,17 @@ async fn a_customers_domain_is_added_proven_made_primary_and_removed(app: Applic
 
     for (host, error) in [
         (json!({}), None),
-        (json!({ "host": "10.0.0.1" }), Some("tenants.refused.host_address")),
-        (json!({ "host": "central.test" }), Some("tenants.refused.host_central")),
+        (
+            json!({ "host": "10.0.0.1" }),
+            Some("This is an IP address, not a host name."),
+        ),
+        (
+            json!({ "host": "central.test" }),
+            Some("This is one of the application's own hosts."),
+        ),
         (
             json!({ "host": "globex.central.test" }),
-            Some("tenants.refused.host_taken"),
+            Some("This domain belongs to a tenant already."),
         ),
     ] {
         let refused = json_client(app.post(&domains).acting_as(&ada)).json(host).await;
@@ -981,7 +1019,7 @@ mod pages {
     }
 
     #[laravel::test(app = create)]
-    async fn a_refused_field_comes_back_to_the_form_by_its_key(app: Application) -> laravel::Result<()> {
+    async fn a_refused_field_comes_back_to_the_form_in_words(app: Application) -> laravel::Result<()> {
         let ada = User::operator().await?;
 
         app.post("/admin/tenants")
@@ -992,7 +1030,7 @@ mod pages {
             .await
             .assert_inertia()
             .component("vendor/multi-tenant/Create")
-            .equals("errors.slug", "tenants.refused.slug_reserved");
+            .equals("errors.slug", "This slug is reserved.");
         assert_eq!(Tenant::query().count().await?, 0);
         Ok(())
     }

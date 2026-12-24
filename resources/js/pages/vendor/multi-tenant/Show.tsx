@@ -259,7 +259,7 @@ function DomainItem({
 }
 
 function AddDomain({ action }: { action: string }) {
-    const { t, text } = useTranslation();
+    const { t } = useTranslation();
     const form = useForm({ host: '' });
 
     function submit(event: FormEvent) {
@@ -282,7 +282,7 @@ function AddDomain({ action }: { action: string }) {
                     required
                     aria-invalid={!!form.errors.host}
                 />
-                {form.errors.host && <FieldError>{text(form.errors.host)}</FieldError>}
+                {form.errors.host && <FieldError>{form.errors.host}</FieldError>}
             </Field>
             <FormActions>
                 <Button type="submit" disabled={form.processing}>
@@ -340,7 +340,7 @@ function DeleteDialog({
     discard: boolean;
     onClose: () => void;
 }) {
-    const { t, text } = useTranslation();
+    const { t } = useTranslation();
     const form = useForm({ confirmation: '' });
 
     return (
@@ -365,7 +365,7 @@ function DeleteDialog({
                     spellCheck={false}
                     aria-invalid={!!form.errors.confirmation}
                 />
-                {form.errors.confirmation && <FieldError>{text(form.errors.confirmation)}</FieldError>}
+                {form.errors.confirmation && <FieldError>{form.errors.confirmation}</FieldError>}
             </Field>
         </ConfirmDialog>
     );

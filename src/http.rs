@@ -15,7 +15,7 @@ use laravel::inertia;
 #[cfg(feature = "ui")]
 use laravel::pagination::Paginator;
 use laravel::prelude::*;
-use laravel::validation::{InvalidInput, ValidRequest};
+use laravel::validation::ValidRequest;
 #[cfg(feature = "ui")]
 use serde::Serialize;
 
@@ -169,7 +169,7 @@ pub async fn store<U: TenantOperator>(
     let (input, request) = input.into_parts();
     let tenant = operation::create(&*operator, input)
         .await?
-        .map_err(|refused| invalid(&refused))?;
+        .map_err(Refused::into_invalid)?;
     if wants_page(&request) {
         toast("success", "tenants.toasts.created")?;
         return Ok(Redirect::to(route!(show::<U>, tenant.id)?).into_response());
@@ -235,7 +235,7 @@ pub async fn destroy<U: TenantOperator>(
     let (input, request) = input.into_parts();
     let action = match operation::destroy(&*operator, &tenant, input.confirmation.as_deref().unwrap_or_default()).await
     {
-        Ok(destroyed) => destroyed.map_err(|refused| invalid(&refused))?,
+        Ok(destroyed) => destroyed.map_err(Refused::into_invalid)?,
         Err(error) => return not_possible(error, &request),
     };
     if wants_page(&request) {
@@ -304,7 +304,7 @@ pub async fn add_domain<U: TenantOperator>(
     let tenant = operation::find(id).await?;
     let (input, request) = input.into_parts();
     let added = match operation::add_domain(&*operator, &tenant, input.host.as_deref().unwrap_or_default()).await {
-        Ok(added) => added.map_err(|refused| invalid(&refused))?,
+        Ok(added) => added.map_err(Refused::into_invalid)?,
         Err(error) => return not_possible(error, &request),
     };
     if wants_page(&request) {
@@ -413,13 +413,6 @@ fn toast(kind: &'static str, message: &'static str) -> laravel::Result<()> {
     #[cfg(not(feature = "ui"))]
     let _ = (kind, message);
     Ok(())
-}
-
-/// The field's error, with the key of its wording as the message.
-fn invalid(refused: &Refused) -> laravel::Error {
-    let mut errors = InvalidInput::new();
-    errors.add(refused.0.field(), refused.0.key());
-    errors.into()
 }
 
 /// After a change: back to the page with a toast, or `204` for a client. A change that isn't possible, as a tenant

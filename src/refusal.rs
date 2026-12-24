@@ -3,8 +3,10 @@
 
 use std::fmt;
 
-/// Why a value entered for a tenant, or for one of its domains, can't be taken: which field, and why, as a key to
-/// translate under `tenants.refused.<key>` and in English.
+use laravel::lang;
+use laravel::validation::InvalidInput;
+
+/// Why a value entered for a tenant, or for one of its domains, can't be taken: which field, and why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Refusal {
@@ -70,31 +72,35 @@ impl Refusal {
         }
     }
 
-    /// The key to translate it under, such as `tenants.refused.slug_reserved`.
+    /// What the form says under the field, in English, which is the key of its translation: the console's pages and
+    /// tools answer with `lang::get!(refusal.message())`.
     #[must_use]
-    pub const fn key(self) -> &'static str {
+    pub const fn message(self) -> &'static str {
         match self {
-            Self::SlugLength => "tenants.refused.slug_length",
-            Self::SlugCharacters => "tenants.refused.slug_characters",
-            Self::SlugHyphens => "tenants.refused.slug_hyphens",
-            Self::SlugReserved => "tenants.refused.slug_reserved",
-            Self::SlugTooLong => "tenants.refused.slug_too_long",
-            Self::SlugTaken => "tenants.refused.slug_taken",
-            Self::SlugHalfMade => "tenants.refused.slug_half_made",
-            Self::NameLength => "tenants.refused.name_length",
-            Self::NameCharacters => "tenants.refused.name_characters",
-            Self::AdminAddress => "tenants.refused.admin_address",
-            Self::HostName => "tenants.refused.host_name",
-            Self::HostAddress => "tenants.refused.host_address",
-            Self::HostCentral => "tenants.refused.host_central",
-            Self::HostSubdomain => "tenants.refused.host_subdomain",
-            Self::HostTaken => "tenants.refused.host_taken",
-            Self::HostClaimed => "tenants.refused.host_claimed",
-            Self::Confirmation => "tenants.refused.confirmation",
+            Self::SlugLength => "The slug needs 1 to 30 characters.",
+            Self::SlugCharacters => "The slug may hold only a to z, 0 to 9 and -.",
+            Self::SlugHyphens => "The slug can't start or end with -, or have -- as its third and fourth characters.",
+            Self::SlugReserved => "This slug is reserved.",
+            Self::SlugTooLong => "This slug makes the database's name too long: choose a shorter one.",
+            Self::SlugTaken => "A tenant with this slug exists already.",
+            Self::SlugHalfMade => "A failed making left a tenant with this slug: remove what is left of it first.",
+            Self::NameLength => "The name needs 1 to 255 characters.",
+            Self::NameCharacters => {
+                "The name can't hold characters that aren't shown as text, such as control characters, line breaks or \
+                 ones that turn the direction of the text."
+            }
+            Self::AdminAddress => "This isn't an email address.",
+            Self::HostName => "This is no host name, as in shop.example.com.",
+            Self::HostAddress => "This is an IP address, not a host name.",
+            Self::HostCentral => "This is one of the application's own hosts.",
+            Self::HostSubdomain => "This is under the tenants' subdomains, which only a new tenant gets.",
+            Self::HostTaken => "This domain belongs to a tenant already.",
+            Self::HostClaimed => "The tenant has this domain already.",
+            Self::Confirmation => "Type the tenant's slug exactly.",
         }
     }
 
-    /// In English, about `value`, what was entered.
+    /// The error a function answers with, in English, about `value`, what was entered.
     #[must_use]
     pub fn english(self, value: &str) -> String {
         match self {
@@ -141,6 +147,13 @@ impl Refused {
         Self(refusal, value.into())
     }
 
+    /// The field's error, in the current language.
+    pub(crate) fn into_invalid(self) -> laravel::Error {
+        InvalidInput::new()
+            .with(self.0.field(), lang::get!(self.0.message()))
+            .into()
+    }
+
     /// As the error a function answers with: `422` with the English.
     pub(crate) fn into_error(self) -> laravel::Error {
         laravel::abort_with(422, self.0.english(&self.1))
@@ -149,6 +162,6 @@ impl Refused {
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.key())
+        f.write_str(self.message())
     }
 }

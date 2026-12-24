@@ -10,7 +10,7 @@ import { FormActions, FormSection, PageHeader } from '../../../vendor/multi-tena
 import { useTranslation } from '../../../vendor/multi-tenant/i18n';
 
 export default function Create({ store, index }: PageProps<'vendor/multi-tenant/Create'>) {
-    const { t, text } = useTranslation();
+    const { t } = useTranslation();
     const { url } = usePage();
     const form = useForm({ slug: '', name: '', admin: '' });
     const title = t('tenants.create.title');
@@ -46,7 +46,7 @@ export default function Create({ store, index }: PageProps<'vendor/multi-tenant/
                         aria-invalid={!!form.errors.slug}
                     />
                     <FieldDescription>{t('tenants.create.slug_hint')}</FieldDescription>
-                    {form.errors.slug && <FieldError>{text(form.errors.slug)}</FieldError>}
+                    {form.errors.slug && <FieldError>{form.errors.slug}</FieldError>}
                 </Field>
                 <Field data-invalid={!!form.errors.name}>
                     <FieldLabel htmlFor="name">{t('tenants.create.name')}</FieldLabel>
@@ -58,7 +58,7 @@ export default function Create({ store, index }: PageProps<'vendor/multi-tenant/
                         required
                         aria-invalid={!!form.errors.name}
                     />
-                    {form.errors.name && <FieldError>{text(form.errors.name)}</FieldError>}
+                    {form.errors.name && <FieldError>{form.errors.name}</FieldError>}
                 </Field>
                 <Field data-invalid={!!form.errors.admin}>
                     <FieldLabel htmlFor="admin">{t('tenants.create.admin')}</FieldLabel>
@@ -72,7 +72,7 @@ export default function Create({ store, index }: PageProps<'vendor/multi-tenant/
                         aria-invalid={!!form.errors.admin}
                     />
                     <FieldDescription>{t('tenants.create.admin_hint')}</FieldDescription>
-                    {form.errors.admin && <FieldError>{text(form.errors.admin)}</FieldError>}
+                    {form.errors.admin && <FieldError>{form.errors.admin}</FieldError>}
                 </Field>
                 <FormActions>
                     <Button variant="outline" asChild>

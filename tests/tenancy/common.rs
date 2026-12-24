@@ -23,7 +23,8 @@ pub const CENTRAL: &str = "central.test";
 
 pub fn configure_with(provider: fn() -> TenancyServiceProvider) -> ApplicationBuilder {
     Application::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        // Not the crate's own directory, whose `lang` the application would read as its own.
+        .for_testing(concat!(env!("CARGO_MANIFEST_DIR"), "/tests"))
         .with_migrations(migrations())
         .with_providers(move |providers| {
             providers.add(provider());
@@ -330,7 +331,8 @@ pub fn tenant_process() -> Application {
 
 fn processes(provider: impl Fn() -> TenancyServiceProvider + 'static) -> ApplicationBuilder {
     Application::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        // Not the crate's own directory, whose `lang` the application would read as its own.
+        .for_testing(concat!(env!("CARGO_MANIFEST_DIR"), "/tests"))
         .with_migrations(migrations())
         .with_providers(move |providers| {
             providers.add(provider());

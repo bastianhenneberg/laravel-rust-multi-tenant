@@ -426,6 +426,12 @@ test of the application keeps them current), and after each change a toast in `f
 the package's wording, German and English. Making and deleting run on the worker of 6.; the pages follow it until it is
 done, and show why when it failed.
 
+What a field is refused for and what the MCP tools do is said in the current language: English and German come with the
+package. For another language, or your own wording, add the English text to your application's `lang/<locale>.json`;
+your file wins over the package's
+[`lang/de.json`](https://github.com/bastianhenneberg/laravel-rust-multi-tenant/blob/main/lang/de.json), which lists
+every text there is to translate.
+
 With the feature `mcp`, `mcp::tools::<Holder>(area)` hands the same actions to laravel-rust-mcp-access as tools
 (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`,
 `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`),
@@ -463,6 +469,7 @@ if let Some(tenant) = current() {
 as one tenant inside another's returns to the outer tenant when it ends. `run` gives the work a context of its own, as a
 job gets: what the caller remembered for its request or command, such as a feature flag's value or a `laravel::once`
 value, the work neither sees nor changes, and no account is signed in inside it; the language the caller chose stays.
+What the work registers with `laravel::context::on_finish` runs when it ends, still as the tenant, before `run` returns.
 After a tenant's password changed, `forget(tenant.id)` drops its connection, and the next request makes it again.
 
 What belongs to the whole installation rather than to one tenant, such as a switch of the process all tenants' requests

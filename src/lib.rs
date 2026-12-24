@@ -53,6 +53,8 @@ mod scope;
 mod settings;
 mod stores;
 mod tenant;
+#[cfg(test)]
+mod texts;
 #[cfg(feature = "ui")]
 mod ui;
 
@@ -312,6 +314,7 @@ impl ServiceProvider for TenancyServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
+        app.translations(laravel::embed!("lang"));
         let settings = self.settings(app);
         if let Some(fault) = self.fault(&settings, app) {
             let _ = self.fault.set(fault);

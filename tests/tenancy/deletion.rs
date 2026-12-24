@@ -345,7 +345,10 @@ async fn a_lock_no_one_gives_up_fails_the_dump_and_keeps_the_tenant(app: Applica
     let kept = tenant("locked").await;
     assert_eq!(kept.status, TenantStatus::Suspended);
     let failure = kept.failure.expect("why it failed");
-    assert!(failure.contains("LOCK TABLE") && failure.contains("timeout"), "{failure}");
+    assert!(
+        failure.contains("LOCK TABLE") && failure.contains("timeout"),
+        "{failure}"
+    );
     assert!(dumps_of("locked").is_empty(), "no half dump is left");
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
     provisioning.drop().await;

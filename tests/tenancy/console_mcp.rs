@@ -164,6 +164,37 @@ fn every_tool(tenant: i64, domain: i64) -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// The console in an application whose language is German.
+fn in_german() -> Application {
+    configure().with_env("APP_LOCALE", "de").create()
+}
+
+#[laravel::test(app = in_german)]
+async fn the_tools_speak_the_language_of_the_application(app: Application) -> laravel::Result<()> {
+    let token = token(&User::operator().await?).await?;
+
+    let listed = rpc(&app, &token, "tools/list", json!({})).await.json();
+    let tools = listed["result"]["tools"].as_array().cloned().unwrap_or_default();
+    let activate = tools.iter().find(|tool| tool["name"] == json!("tenant_activate"));
+    assert_eq!(
+        activate.map(|tool| &tool["description"]),
+        Some(&json!("Lässt einen gesperrten Mandanten wieder antworten."))
+    );
+
+    let refused = call(
+        &app,
+        &token,
+        "tenant_create",
+        json!({ "slug": "admin", "name": "Admin" }),
+    )
+    .await;
+    assert_eq!(
+        refused["structuredContent"]["errors"]["slug"][0],
+        json!("Dieses Kürzel ist reserviert.")
+    );
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn someone_who_doesnt_look_after_the_tenants_finds_nothing_before_their_arguments_are_read(
     app: Application,

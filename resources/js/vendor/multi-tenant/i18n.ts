@@ -83,25 +83,6 @@ const en = {
     'tenants.show.cancel': 'Cancel',
     'tenants.settings.on': 'On',
     'tenants.settings.off': 'Off',
-    'tenants.refused.slug_length': 'The slug needs 1 to 30 characters.',
-    'tenants.refused.slug_characters': 'The slug may hold only a to z, 0 to 9 and -.',
-    'tenants.refused.slug_hyphens':
-        'The slug can’t start or end with -, or have -- as its third and fourth characters.',
-    'tenants.refused.slug_reserved': 'This slug is reserved.',
-    'tenants.refused.slug_too_long': 'This slug makes the database’s name too long: choose a shorter one.',
-    'tenants.refused.slug_taken': 'A tenant with this slug exists already.',
-    'tenants.refused.slug_half_made': 'A failed making left a tenant with this slug: remove what is left of it first.',
-    'tenants.refused.name_length': 'The name needs 1 to 255 characters.',
-    'tenants.refused.name_characters':
-        'The name can’t hold characters that aren’t shown as text, such as control characters, line breaks or ones that turn the direction of the text.',
-    'tenants.refused.admin_address': 'This isn’t an email address.',
-    'tenants.refused.host_name': 'This is no host name, as in shop.example.com.',
-    'tenants.refused.host_address': 'This is an IP address, not a host name.',
-    'tenants.refused.host_central': 'This is one of the application’s own hosts.',
-    'tenants.refused.host_subdomain': 'This is under the tenants’ subdomains, which only a new tenant gets.',
-    'tenants.refused.host_taken': 'This domain belongs to a tenant already.',
-    'tenants.refused.host_claimed': 'The tenant has this domain already.',
-    'tenants.refused.confirmation': 'Type the tenant’s slug exactly.',
 };
 
 export type MessageKey = keyof typeof en;
@@ -187,27 +168,6 @@ const de: Record<MessageKey, string> = {
     'tenants.show.cancel': 'Abbrechen',
     'tenants.settings.on': 'An',
     'tenants.settings.off': 'Aus',
-    'tenants.refused.slug_length': 'Das Kürzel braucht 1 bis 30 Zeichen.',
-    'tenants.refused.slug_characters': 'Das Kürzel darf nur a bis z, 0 bis 9 und - enthalten.',
-    'tenants.refused.slug_hyphens':
-        'Das Kürzel darf nicht mit - beginnen oder enden und nicht -- an dritter und vierter Stelle haben.',
-    'tenants.refused.slug_reserved': 'Dieses Kürzel ist reserviert.',
-    'tenants.refused.slug_too_long': 'Mit diesem Kürzel wird der Name der Datenbank zu lang: Wähle ein kürzeres.',
-    'tenants.refused.slug_taken': 'Ein Mandant mit diesem Kürzel existiert schon.',
-    'tenants.refused.slug_half_made':
-        'Ein fehlgeschlagenes Anlegen hat einen Mandanten mit diesem Kürzel hinterlassen: Entferne zuerst seine Reste.',
-    'tenants.refused.name_length': 'Der Name braucht 1 bis 255 Zeichen.',
-    'tenants.refused.name_characters':
-        'Der Name darf keine Zeichen enthalten, die nicht als Text erscheinen, etwa Steuerzeichen, Zeilenumbrüche oder solche, die die Schreibrichtung umkehren.',
-    'tenants.refused.admin_address': 'Das ist keine E-Mail-Adresse.',
-    'tenants.refused.host_name': 'Das ist kein Hostname wie shop.example.com.',
-    'tenants.refused.host_address': 'Das ist eine IP-Adresse, kein Hostname.',
-    'tenants.refused.host_central': 'Das ist ein eigener Host der Anwendung.',
-    'tenants.refused.host_subdomain':
-        'Das liegt unter den Subdomains der Mandanten, die nur ein neuer Mandant bekommt.',
-    'tenants.refused.host_taken': 'Diese Domain gehört schon einem Mandanten.',
-    'tenants.refused.host_claimed': 'Der Mandant hat diese Domain schon.',
-    'tenants.refused.confirmation': 'Gib das Kürzel des Mandanten genau ein.',
 };
 
 export const messages: Record<string, Record<MessageKey, string>> = { en, de };
@@ -240,8 +200,8 @@ export function useTranslation() {
         locale: language,
         t,
         /**
-         * A text the server names by a key, such as a refused field's or a setting's label: the application's or the
-         * console's wording of it, or the text itself when it is no key.
+         * A text the server names by a key, such as a setting's label: the application's or the console's wording of it,
+         * or the text itself when it is no key.
          */
         text: (text: string) => shared(translations, text) ?? (isMessage(text) ? t(text) : text),
     };

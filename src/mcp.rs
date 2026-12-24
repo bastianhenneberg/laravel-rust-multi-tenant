@@ -9,6 +9,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::InvalidInput;
 use laravel_rust_mcp_access::{Called, Effect, McpHolder, McpRequest, SwitchedOn, Tool, arguments};
@@ -69,13 +70,6 @@ pub trait TenantHolder: McpHolder {
     /// The person behind the token; none for a holder who is no person, such as a service account, whom the tools
     /// answer "not found".
     fn tenant_operator(&self) -> Option<&Self::Operator>;
-
-    /// A tool's description in the holder's language, by the tool's name such as `tenant_create`: the application's
-    /// translation of `tenants.mcp.<name>`, or `english`.
-    fn describe(&self, tool: &'static str, english: &'static str) -> String {
-        let _ = tool;
-        english.to_owned()
-    }
 }
 
 /// The console's tools, in `area` of the application.
@@ -153,6 +147,7 @@ impl Action {
         }
     }
 
+    /// What it does, in English, which is the key of its translation.
     const fn description(self) -> &'static str {
         match self {
             Self::List => {
@@ -255,9 +250,7 @@ impl Action {
             }
             Self::Create => {
                 let new: NewTenantInput = arguments(input).await?;
-                let tenant = operation::create(operator, new)
-                    .await?
-                    .map_err(|refused| invalid(&refused))?;
+                let tenant = operation::create(operator, new).await?.map_err(Refused::into_invalid)?;
                 answer(&operation::show(operator, tenant).await?)
             }
             _ => {
@@ -318,7 +311,7 @@ impl Action {
                     confirmed.confirmation.as_deref().unwrap_or_default(),
                 ))
                 .await?
-                .map_err(|refused| invalid(&refused))?;
+                .map_err(Refused::into_invalid)?;
                 answer(&json!({ "queued": true }))
             }
             Self::DomainAdd => {
@@ -329,7 +322,7 @@ impl Action {
                     added.host.as_deref().unwrap_or_default(),
                 ))
                 .await?
-                .map_err(|refused| invalid(&refused))?;
+                .map_err(Refused::into_invalid)?;
                 answer(&operation::ShownDomain::of(domain))
             }
             Self::DomainRemove | Self::DomainPrimary | Self::DomainCheck => {
@@ -377,8 +370,8 @@ impl<H: TenantHolder> Tool<H> for TenantTool<H> {
         self.action.effect()
     }
 
-    fn description(&self, user: &H) -> String {
-        user.describe(self.action.name(), self.action.description())
+    fn description(&self, _: &H) -> String {
+        lang::get!(self.action.description())
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -439,13 +432,6 @@ struct Setting {
     setting: Option<String>,
     #[validate(required, max_length(255))]
     value: Option<String>,
-}
-
-/// The field's error, in English for a client.
-fn invalid(refused: &Refused) -> laravel::Error {
-    let mut errors = InvalidInput::new();
-    errors.add(refused.0.field(), refused.0.english(&refused.1));
-    errors.into()
 }
 
 fn answer(value: &impl Serialize) -> laravel::Result<Value> {
