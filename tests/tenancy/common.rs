@@ -73,7 +73,9 @@ pub fn behind_web_server() -> Application {
 pub async fn bounded(command: TestCommand) -> TestCommandResult {
     laravel::task::select! {
         result = command.into_future() => result,
-        () = laravel::task::sleep(std::time::Duration::from_secs(120)) => panic!("the command hadn't ended after two minutes"),
+        () = laravel::task::sleep(std::time::Duration::from_secs(120)) => {
+            panic!("the command hadn't ended after two minutes")
+        }
     }
 }
 
@@ -466,7 +468,10 @@ async fn sweep_leftovers(admin: &Connection) {
         return;
     }
     let names: Vec<String> = admin
-        .query("SELECT datname FROM pg_database WHERE datname LIKE 'tenancy\\_test\\_%' UNION SELECT rolname FROM pg_roles WHERE rolname LIKE 'tenancy\\_test\\_%'")
+        .query(
+            "SELECT datname FROM pg_database WHERE datname LIKE 'tenancy\\_test\\_%' \
+             UNION SELECT rolname FROM pg_roles WHERE rolname LIKE 'tenancy\\_test\\_%'",
+        )
         .select_as::<String>()
         .await
         .unwrap();
@@ -475,6 +480,12 @@ async fn sweep_leftovers(admin: &Connection) {
         if std::path::Path::new(&format!("/proc/{pid}")).exists() {
             continue;
         }
+        // A template can't be dropped, as a stopped test of one leaves.
+        sql(
+            admin,
+            format!("UPDATE pg_database SET datistemplate = false WHERE datname = '{name}'"),
+        )
+        .await;
         sql(admin, format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)")).await;
         sql(admin, format!("DROP ROLE IF EXISTS {name}")).await;
     }

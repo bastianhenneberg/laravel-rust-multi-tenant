@@ -208,7 +208,11 @@ impl Action {
             Self::Create => json!({
                 "type": "object",
                 "properties": {
-                    "slug": { "type": "string", "maxLength": 30, "description": "a to z, 0 to 9 and `-`; names its subdomain and database, and never changes" },
+                    "slug": {
+                        "type": "string",
+                        "maxLength": 30,
+                        "description": "a to z, 0 to 9 and `-`; names its subdomain and database, and never changes",
+                    },
                     "name": { "type": "string", "maxLength": 255 },
                     "admin": { "type": "string", "format": "email" },
                 },
@@ -216,7 +220,10 @@ impl Action {
             }),
             Self::Delete => json!({
                 "type": "object",
-                "properties": { "tenant": tenant, "confirmation": { "type": "string", "description": "the tenant's slug" } },
+                "properties": {
+                    "tenant": tenant,
+                    "confirmation": { "type": "string", "description": "the tenant's slug" },
+                },
                 "required": ["tenant", "confirmation"],
             }),
             Self::DomainAdd => json!({

@@ -726,7 +726,15 @@ fn worker_failing_into(test: &'static str) -> Application {
 fn worker_that_recovers_once() -> Application {
     let markers = Markers::prepare("recovers-once");
     common::with_processes_through(&format!(
-        r#"if [ "$1" = queue:work ]; then n=$(( $(wc -l 2>/dev/null < '{starts}' || echo 0) + 1 )); echo "$n $(date +%s)" >> '{starts}'; [ "$n" = 3 ] || exit 1; TENANCY_TEST_COMMAND="$*" {child}; ended=$?; echo "$n" >> '{ends}'; exit $ended; fi"#,
+        r#"if [ "$1" = queue:work ]; then
+            n=$(( $(wc -l 2>/dev/null < '{starts}' || echo 0) + 1 ))
+            echo "$n $(date +%s)" >> '{starts}'
+            [ "$n" = 3 ] || exit 1
+            TENANCY_TEST_COMMAND="$*" {child}
+            ended=$?
+            echo "$n" >> '{ends}'
+            exit $ended
+        fi"#,
         starts = markers.join(STARTS).display(),
         ends = markers.join(ENDS).display(),
         child = common::CHILD,
@@ -757,7 +765,10 @@ async fn until(seconds: u64, check: impl AsyncFn() -> bool) -> bool {
 fn hanging_scheduler() -> Application {
     let file = Markers::prepare("hanging-scheduler").join(STARTS);
     common::with_processes_through(&format!(
-        r#"if [ "$1" = schedule:run ]; then echo "$TENANCY_TENANT_SLUG" >> '{}'; [ "$TENANCY_TENANT_SLUG" = acme ] && exec sleep 600; fi"#,
+        r#"if [ "$1" = schedule:run ]; then
+            echo "$TENANCY_TENANT_SLUG" >> '{}'
+            [ "$TENANCY_TENANT_SLUG" = acme ] && exec sleep 600
+        fi"#,
         file.display()
     ))
 }
