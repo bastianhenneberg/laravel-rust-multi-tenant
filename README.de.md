@@ -31,9 +31,10 @@ Nur PostgreSQL.
 
 ## Schnellstart
 
-Laravel for Rust 0.5 · Rust 1.99. Du brauchst PostgreSQL, mit Sitzung, Cache, Queue und den übrigen Speichern, die die
-Anleitung nennt, auf der Datenbank, und zum Anlegen von Mandanten eine zweite Rolle, die Datenbanken und Rollen anlegen
-darf: Ihre URL, `TENANCY_PROVISION_DATABASE_URL`, bekommen nur die Prozesse, die Mandanten anlegen, nie die `.env`.
+Laravel for Rust 0.5 · Rust 1.99. Du brauchst PostgreSQL ab 16, mit Sitzung, Cache, Queue und den übrigen Speichern, die
+die Anleitung nennt, auf der Datenbank, und zum Anlegen von Mandanten eine zweite Rolle, die Datenbanken und Rollen
+anlegen darf: Ihre URL, `TENANCY_PROVISION_DATABASE_URL`, bekommen nur die Prozesse, die Mandanten anlegen, nie die
+`.env`.
 
 ```sh
 cargo add laravel-rust-multi-tenant

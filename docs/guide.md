@@ -1,6 +1,7 @@
 # Requirements
 
-- Laravel for Rust 0.5 with PostgreSQL. `DATABASE_URL` names the central database, a URL with the `postgres` scheme.
+- Laravel for Rust 0.5 with PostgreSQL 16 or later. `DATABASE_URL` names the central database, a URL with the `postgres`
+  scheme.
 - The session, the default cache store, the default queue connection (or `sync`), the feature store and the default
   workflow store on the database, none of them on a connection of its own; `SESSION_DOMAIN` unset; broadcasting `log` or
   off.

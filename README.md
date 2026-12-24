@@ -29,9 +29,9 @@ PostgreSQL only.
 
 ## Quick start
 
-Laravel for Rust 0.5 · Rust 1.99. You need PostgreSQL, with the session, the cache, the queue and the other stores the
-guide lists on the database, and, to make tenants, a second role that may create databases and roles: its URL,
-`TENANCY_PROVISION_DATABASE_URL`, goes only to the processes that make tenants, never into `.env`.
+Laravel for Rust 0.5 · Rust 1.99. You need PostgreSQL 16 or later, with the session, the cache, the queue and the other
+stores the guide lists on the database, and, to make tenants, a second role that may create databases and roles: its
+URL, `TENANCY_PROVISION_DATABASE_URL`, goes only to the processes that make tenants, never into `.env`.
 
 ```sh
 cargo add laravel-rust-multi-tenant
