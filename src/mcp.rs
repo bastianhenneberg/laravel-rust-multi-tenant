@@ -400,37 +400,37 @@ async fn chosen(input: &Value) -> laravel::Result<Tenant> {
 /// Which tenant.
 #[laravel::input]
 struct Chosen {
-    #[validate(required, min_value(1))]
+    #[validate(required, min_value(1), label = "tenant's id")]
     tenant: Option<i64>,
 }
 
 /// Which of the tenant's domains.
 #[laravel::input]
 struct Domain {
-    #[validate(required, min_value(1))]
+    #[validate(required, min_value(1), label = "domain's id")]
     domain: Option<i64>,
 }
 
 /// A customer's domain to add.
 #[laravel::input]
 struct Host {
-    #[validate(required, max_length(253))]
+    #[validate(required, max_length(253), label = "customer's domain")]
     host: Option<String>,
 }
 
 /// The slug again, to delete.
 #[laravel::input]
 struct Confirmed {
-    #[validate(required, max_length(63))]
+    #[validate(required, max_length(63), label = "slug to confirm")]
     confirmation: Option<String>,
 }
 
 /// A setting and its new value.
 #[laravel::input]
 struct Setting {
-    #[validate(required, max_length(255))]
+    #[validate(required, max_length(255), label = "tenant setting")]
     setting: Option<String>,
-    #[validate(required, max_length(255))]
+    #[validate(required, max_length(255), label = "setting's value")]
     value: Option<String>,
 }
 

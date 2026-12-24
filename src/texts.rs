@@ -14,13 +14,20 @@ fn texts(source: &str, from: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The names of the fields a source's inputs check, as a message about one says them.
-fn fields(source: &str) -> BTreeSet<String> {
+/// The labels of the fields a source's inputs check, as a message about one says them. A required field needs one:
+/// without it the message says the field's key, whose translation would be every form's of the application.
+fn labels(source: &str) -> BTreeSet<String> {
     source
         .split("    #[validate(")
         .skip(1)
-        .filter_map(|field| field.lines().nth(1)?.trim_start().split_once(": Option<"))
-        .map(|(name, _)| name.trim_start_matches("pub ").replace('_', " "))
+        .filter_map(|field| {
+            let rules = field.lines().next().unwrap_or_default();
+            let label = rules
+                .split_once("label = \"")
+                .and_then(|(_, label)| label.split_once('"'));
+            assert!(label.is_some() || !rules.contains("required"), "no label: {rules}");
+            label.map(|(label, _)| label.to_owned())
+        })
         .collect()
 }
 
@@ -34,9 +41,9 @@ fn every_text_is_translated_into_german() {
         include_str!("mcp.rs"),
         include_str!("operation.rs"),
     ] {
-        let checked = fields(source);
-        assert!(!checked.is_empty());
-        shown.extend(checked);
+        let labels = labels(source);
+        assert!(!labels.is_empty());
+        shown.extend(labels);
     }
 
     assert_eq!(german.into_keys().collect::<BTreeSet<_>>(), shown);

@@ -240,11 +240,11 @@ async fn settings_of<U: TenantOperator>(operator: &U, tenant: &Tenant) -> larave
 #[derive(Debug)]
 #[validate(authenticated)]
 pub struct NewTenantInput {
-    #[validate(required, max_length(63))]
+    #[validate(required, max_length(63), label = "tenant slug")]
     slug: Option<String>,
-    #[validate(required, max_length(255))]
+    #[validate(required, max_length(255), label = "tenant name")]
     name: Option<String>,
-    #[validate(max_length(254))]
+    #[validate(max_length(254), label = "administrator's address")]
     admin: Option<String>,
 }
 

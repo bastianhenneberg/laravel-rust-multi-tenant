@@ -192,6 +192,14 @@ async fn the_tools_speak_the_language_of_the_application(app: Application) -> la
         refused["structuredContent"]["errors"]["slug"][0],
         json!("Dieses Kürzel ist reserviert.")
     );
+
+    // The sentence around the name is the framework's, which an application translates for all its forms.
+    let acme = tenant_row("acme", TenantStatus::Suspended).await;
+    let unnamed = call(&app, &token, "tenant_setting_change", json!({ "tenant": acme.id })).await;
+    assert_eq!(
+        unnamed["structuredContent"]["errors"]["setting"][0],
+        json!("The Einstellung field is required.")
+    );
     Ok(())
 }
 

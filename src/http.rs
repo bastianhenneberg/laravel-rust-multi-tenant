@@ -215,7 +215,7 @@ pub async fn show<U: TenantOperator>(
 #[derive(Debug)]
 #[validate(authenticated)]
 pub struct Confirmation {
-    #[validate(required, max_length(63))]
+    #[validate(required, max_length(63), label = "slug to confirm")]
     confirmation: Option<String>,
 }
 
@@ -286,7 +286,7 @@ pub async fn activate<U: TenantOperator>(
 #[derive(Debug)]
 #[validate(authenticated)]
 pub struct NewDomain {
-    #[validate(required, max_length(253))]
+    #[validate(required, max_length(253), label = "customer's domain")]
     host: Option<String>,
 }
 
@@ -370,7 +370,7 @@ pub async fn check_domain<U: TenantOperator>(
 #[derive(Debug)]
 #[validate(authenticated)]
 pub struct SettingValue {
-    #[validate(required, max_length(255))]
+    #[validate(required, max_length(255), label = "setting's value")]
     value: Option<String>,
 }
 

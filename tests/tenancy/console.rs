@@ -501,8 +501,16 @@ async fn a_field_is_named_in_the_language_of_the_request(app: Application) -> la
 
     // The sentence around the name is the framework's, which an application translates for all its forms.
     for (language, slug, name) in [
-        ("de", "The Kürzel field is required.", "The Name field is required."),
-        ("en", "The slug field is required.", "The name field is required."),
+        (
+            "de",
+            "The Kürzel field is required.",
+            "The Name des Mandanten field is required.",
+        ),
+        (
+            "en",
+            "The tenant slug field is required.",
+            "The tenant name field is required.",
+        ),
     ] {
         let refused = json_client(app.post("/admin/tenants").acting_as(&ada))
             .header("accept-language", language)
