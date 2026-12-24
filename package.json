@@ -1,0 +1,28 @@
+{
+    "name": "laravel-rust-multi-tenant-checks",
+    "private": true,
+    "description": "Only for checking the wording of the pages in this repository; applications get them with the crate and `laravel multi-tenant:ui`.",
+    "type": "module",
+    "scripts": {
+        "test": "vp test",
+        "types:check": "tsc --noEmit",
+        "check": "vp check",
+        "check:fix": "vp check --fix"
+    },
+    "devDependencies": {
+        "@inertiajs/react": "^3.12.0",
+        "@testing-library/dom": "^10.4.2",
+        "@testing-library/react": "^16.3.3",
+        "@types/react": "^19.3.4",
+        "@types/react-dom": "^19.3.0",
+        "happy-dom": "^21.0.4",
+        "react": "^19.3.0",
+        "react-dom": "^19.3.0",
+        "typescript": "^7.1.2",
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000",
+        "vite-plus": "1.11.0"
+    },
+    "overrides": {
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4000"
+    }
+}

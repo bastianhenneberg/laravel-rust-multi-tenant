@@ -173,6 +173,13 @@ const de: Record<MessageKey, string> = {
 export const messages: Record<string, Record<MessageKey, string>> = { en, de };
 
 function shared(translations: Translations | undefined, key: string): string | undefined {
+    // laravel-rust-localization 0.9 shares every text by its whole key, earlier versions by groups.
+    const whole = translations?.[key];
+
+    if (typeof whole === 'string') {
+        return whole;
+    }
+
     let found: string | Translations | undefined = translations;
 
     for (const segment of key.split('.')) {
