@@ -41,8 +41,8 @@ impl From<&Tenant> for CurrentTenant {
 ///
 /// The work runs in a context of its own, as a job does: what the caller's request or command remembered, such as the
 /// value of a feature flag or of `laravel::once`, it neither sees nor changes, and no account is signed in inside it.
-/// The language the caller chose stays. What the work registers with `laravel::context::on_finish` runs when it ends,
-/// still as `tenant`, before `run` returns.
+/// The language the caller chose with `lang::set_locale` stays; one the work chooses ends with it. What the work
+/// registers with `laravel::context::on_finish` runs when it ends, still as `tenant`, before `run` returns.
 ///
 /// ```no_run
 /// # use laravel::db;

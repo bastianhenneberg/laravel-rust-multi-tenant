@@ -7,9 +7,9 @@
 //! for the request to read afterwards. So [`crate::run`] runs the work in a fresh context of the same application, as a
 //! job run at once gets one, in the caller's database transaction.
 //!
-//! Only what the work names reaches it: the tenant, which `run` notes again, and what lives outside the context, such
-//! as the language a request chose, which is the task's own. Not the request's signed-in account, its session or its
-//! token: an account of the application's own hosts is nobody in the tenant's database.
+//! Only what the work names reaches it: the tenant, which `run` notes again, and the language `lang::set_locale` chose,
+//! which [`fresh`] hands on, as a job that is dispatched gets it. Not the request's signed-in account, its session or
+//! its token: an account of the application's own hosts is nobody in the tenant's database.
 //!
 //! A context's `on_finish` callbacks run only for the one that owns its work, which `Context::scope` doesn't: they
 //! would be dropped without a word. So the work runs with [`to_its_end`], as a job's does.
@@ -22,9 +22,14 @@
 use laravel::context::Context;
 use laravel_core::context::Internals;
 
-/// A fresh context of the application whose work runs now, in its database transaction.
+/// A fresh context of the application whose work runs now, in its database transaction and its language.
 pub(crate) fn fresh() -> laravel::Result<Context> {
-    Ok(here()?.fresh())
+    let here = here()?;
+    let fresh = here.fresh();
+    if let Some(locale) = here.locale() {
+        fresh.set_locale(locale);
+    }
+    Ok(fresh)
 }
 
 /// Runs `work` as what the context it is in was made for, then the callbacks `work` registered with

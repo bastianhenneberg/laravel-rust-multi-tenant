@@ -468,7 +468,8 @@ if let Some(tenant) = current() {
 `current()` names the tenant only while its connection is the default one: code that left the scope sees none. Work run
 as one tenant inside another's returns to the outer tenant when it ends. `run` gives the work a context of its own, as a
 job gets: what the caller remembered for its request or command, such as a feature flag's value or a `laravel::once`
-value, the work neither sees nor changes, and no account is signed in inside it; the language the caller chose stays.
+value, the work neither sees nor changes, and no account is signed in inside it; the language the caller chose stays,
+and one the work chooses ends with it.
 What the work registers with `laravel::context::on_finish` runs when it ends, still as the tenant, before `run` returns.
 After a tenant's password changed, `forget(tenant.id)` drops its connection, and the next request makes it again.
 

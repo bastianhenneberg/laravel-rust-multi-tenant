@@ -9,8 +9,10 @@ use laravel::auth::{Authenticatable, RememberToken};
 use laravel::db::{self, AssertSqlSafe, values};
 use laravel::foundation::ApplicationBuilder;
 use laravel::hash::PasswordHash;
+use laravel::http::{Next, middleware};
 #[cfg(feature = "ui")]
 use laravel::inertia;
+use laravel::lang;
 use laravel::model::{self, create, model, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
@@ -95,7 +97,8 @@ impl TenantOperator for User {
         let slug = current().map_or_else(String::new, |tenant| tenant.slug);
         async move {
             db::query!("SELECT 1").scalar::<i32>().await?;
-            Ok(vec![TenantSetting::switch("beta", "Beta", beta_of(&slug))])
+            let label = if lang::locale() == "de" { "Vorschau" } else { "Beta" };
+            Ok(vec![TenantSetting::switch("beta", label, beta_of(&slug))])
         }
     }
 
@@ -182,17 +185,25 @@ fn with_console(builder: ApplicationBuilder) -> ApplicationBuilder {
             });
         })
         .with_middleware(|middleware, _| {
-            #[cfg(feature = "ui")]
             middleware.web(|web| {
+                web.append(in_the_language_asked_for);
+                #[cfg(feature = "ui")]
                 web.append(inertia::middleware(Pages));
             });
-            #[cfg(not(feature = "ui"))]
-            let _ = middleware;
         })
 }
 
 pub fn create() -> Application {
     configure().create()
+}
+
+/// Answers in the language the request names, as an application's language middleware does.
+#[middleware]
+async fn in_the_language_asked_for(request: Request, next: Next) -> laravel::Result<Response> {
+    if let Some(language) = request.header("accept-language") {
+        lang::set_locale(language);
+    }
+    Ok(next.run(request).await)
 }
 
 /// The page around the console's pages, as small as Inertia lets it be.
@@ -464,6 +475,23 @@ async fn a_refusal_is_in_the_language_of_the_application(app: Application) -> la
         refused.json()["errors"]["slug"][0],
         json!("Dieses Kürzel ist reserviert.")
     );
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_tenants_settings_are_named_in_the_language_of_the_request(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+
+    for (language, label) in [("de", "Vorschau"), ("en", "Beta")] {
+        let shown = json_client(app.get(format!("/admin/tenants/{}", acme.tenant.id)).acting_as(&ada))
+            .header("accept-language", language)
+            .await;
+        shown.assert_ok();
+        assert_eq!(shown.json()["settings"][0]["label"], json!(label), "{language}");
+    }
+
+    acme.drop().await;
     Ok(())
 }
 

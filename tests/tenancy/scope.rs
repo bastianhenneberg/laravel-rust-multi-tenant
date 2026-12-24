@@ -4,6 +4,7 @@ use std::sync::Mutex;
 
 use laravel::db;
 use laravel::feature::{self, flag};
+use laravel::lang;
 use laravel::testing::prelude::*;
 
 use laravel_rust_multi_tenant::{connection_name, current, run};
@@ -274,6 +275,26 @@ async fn what_a_tenants_work_read_first_stays_out_of_the_caller(_app: Applicatio
 
     assert_eq!(inside, (true, acme.database.clone()));
     assert_eq!(outside, (false, central));
+    acme.drop().await;
+}
+
+#[laravel::test(app = common::create)]
+async fn a_tenants_work_speaks_the_callers_language_and_keeps_its_own_to_itself(_app: Application) {
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+    let unchosen = run(&acme.tenant, async { lang::locale() }).await.unwrap();
+    lang::set_locale("de");
+
+    let (inside, chosen) = run(&acme.tenant, async {
+        let inside = lang::locale();
+        lang::set_locale("fr");
+        (inside, lang::locale())
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(unchosen, "en", "the application's, when the caller chose none");
+    assert_eq!((inside.as_str(), chosen.as_str()), ("de", "fr"));
+    assert_eq!(lang::locale(), "de");
     acme.drop().await;
 }
 
