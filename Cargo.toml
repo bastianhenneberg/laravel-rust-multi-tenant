@@ -111,6 +111,8 @@ tempfile = "3"
 # The README's error pages in the visitor's language, compiled as the doctest of its example; without its Inertia and
 # templates, so the tests without the `ui` feature still build the framework without them.
 laravel-rust-localization = { version = "0.8", default-features = false }
+# The audit log `TenantOperator::noted` writes to in its example, compiled as that doctest.
+laravel-rust-audit = "0.12"
 # `ServiceExt::oneshot`, to send a request to the router the application serves and see the answer a fault at its
 # first request gives; already in the tree through the framework's axum.
 tower = { version = "0.5", default-features = false, features = ["util"] }

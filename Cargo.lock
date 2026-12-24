@@ -1974,6 +1974,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-rust-audit"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a35fd7b09e4c9d343b56da1bb4973f2e484d3bb3a7ded3caa6af9262dc0409ce"
+dependencies = [
+ "laravel-rust",
+ "laravel-rust-support",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "laravel-rust-cache"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2347,6 +2360,7 @@ dependencies = [
  "icu_properties",
  "laravel-rust",
  "laravel-rust-api-tokens",
+ "laravel-rust-audit",
  "laravel-rust-core",
  "laravel-rust-localization",
  "laravel-rust-mcp-access",
@@ -2360,6 +2374,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "tracing",
  "ts-rs",
  "url",
 ]
@@ -2374,7 +2389,6 @@ dependencies = [
  "axum",
  "base64",
  "bytes",
- "tracing",
  "futures-util",
  "hmac",
  "inventory",
