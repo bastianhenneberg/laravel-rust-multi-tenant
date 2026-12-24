@@ -3,6 +3,64 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.6.0 – 2026-12-24
+
+Discarding a tenant never drops a role or database that wasn't made for it, and the console says what it refuses in
+the reader's language.
+
+### Upgrading
+
+- Before you raise this dependency, run `tenants:discard` for each tenant `tenants:list` shows as `provisioning`. A role
+  made by an earlier version lacks the mark this one looks for, so a tenant left half made keeps its role and database
+  when it is discarded afterwards; the log names the role, for you to drop by hand. Tenants that are active or suspended
+  need nothing.
+- A client that read a refusal's key, such as `tenants.refused.slug_reserved`, under `errors` gets a sentence now.
+  `Refusal::key` is gone; compare with the `Refusal` itself, or use `Refusal::message`, its English.
+- With `mcp`, raise `laravel-rust-mcp-access` to 0.13 and `laravel-rust-api-tokens` to 0.9 in the same step.
+- Remove `describe` from your `TenantHolder`: the tools are described in the language `lang::set_locale` chose for the
+  request, or `APP_LOCALE`.
+- German comes with the package, so translations of `tenants.refused.*` in your application can go. For another language
+  or your own wording, put the English text in your `lang/<locale>.json`, as listed in the package's `lang/de.json`.
+- With `ui`, run `laravel multi-tenant:ui` and `laravel wayfinder:generate`, as after every update. There is no new
+  migration.
+
+### Security
+
+- `tenants:discard` drops only a role that was made for the tenant, and the database that role owns. It took any role
+  of the tenant's name for the tenant's, so one that someone else had made, whose name had stopped the run in the first
+  place, was dropped together with its database. A role now bears a comment that ties it to the tenant's row, written in
+  the step that makes it.
+- A tenant can't keep its deletion waiting without end. Whoever knew its password could sign in again after its sessions
+  were ended, and lock a table `pg_dump` then waited for. The dump now gives up after ten seconds: nothing is dropped,
+  and the tenant stays suspended with why.
+
+### Fixed
+
+- What work inside `tenancy::run` registers with `laravel::context::on_finish` runs when the work ends, as the tenant.
+  It was dropped without a word.
+- A role someone else makes while the reply to the tenant's own is lost isn't taken for the tenant's.
+- A JSON client of the console gets a refused field's message in words, not a key only the pages knew.
+- The pages take the wording an application gives them from laravel-rust-localization 0.9 too, which shares every text
+  by its whole key. They looked for the groups of earlier versions only, and showed their own.
+- Work inside `tenancy::run` speaks the language `lang::set_locale` chose for its caller, as documented, and so do the
+  jobs it dispatches. It fell back to `APP_LOCALE`, so the console named a tenant's settings in the application's
+  language rather than the reader's.
+- A message about a field of the console names it in the reader's language, in German `Kürzel` rather than `slug`. The
+  fields have labels of their own for it, so the English says `The tenant slug field is required.`
+
+### Changed
+
+- Deleting a tenant also drops what its role set for itself (`ALTER ROLE … SET`), before the dump.
+
+### Removed
+
+- `Refusal::key` and `TenantHolder::describe`; `Refusal` displays its English message.
+- `PROOF_LABEL`: a domain says the whole name of its TXT record, `TenantDomain::proof_name`.
+
+### Documentation
+
+- The README and the guide name the oldest PostgreSQL the package runs on, 16.
+
 ## 0.5.0 – 2026-12-23
 
 The package runs on `laravel-rust` 0.5, with `laravel-rust-mcp-access` 0.12 for the `mcp` feature, and a lost
