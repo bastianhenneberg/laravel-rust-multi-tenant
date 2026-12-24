@@ -213,6 +213,35 @@ async fn a_tenant_cant_keep_its_dump_out_by_limiting_or_revoking_connections(app
 }
 
 #[laravel::test(app = common::with_deleting)]
+async fn deleting_sets_the_settings_of_the_tenants_role_back(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+
+    // The dump fails, so the role is still there to look at.
+    let (made, deleted) = delete_after_its_own(
+        &app,
+        "settings",
+        "ALTER ROLE CURRENT_USER SET idle_session_timeout = '1ms'; \
+         ALTER ROLE CURRENT_USER IN DATABASE {database} SET idle_session_timeout = '1ms'; \
+         CREATE TABLE hidden (note text); ALTER TABLE hidden ENABLE ROW LEVEL SECURITY; \
+         ALTER TABLE hidden FORCE ROW LEVEL SECURITY",
+    )
+    .await;
+
+    assert_eq!(deleted.unwrap_err().status(), 500);
+    let settings = common::server("postgres")
+        .query(AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM pg_db_role_setting WHERE setrole = '{}'::regrole",
+            made.db_username
+        )))
+        .scalar::<i64>()
+        .await
+        .unwrap();
+    assert_eq!(settings, Some(0));
+    assert_eq!(dumps_of("settings").len(), 0);
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
 async fn a_tenant_cant_keep_its_dump_out_by_changing_its_password(app: Application) {
     let provisioning = Provisioning::make(&app).await;
 
@@ -266,7 +295,9 @@ async fn a_session_the_tenant_keeps_open_cant_hold_its_dump_back(app: Applicatio
 
     let deleted = laravel::task::select! {
         deleted = laravel_rust_multi_tenant::delete("holding", "holding") => deleted,
-        () = laravel::task::sleep(std::time::Duration::from_secs(30)) => Err(laravel::abort_with(500, "the dump waited")),
+        () = laravel::task::sleep(std::time::Duration::from_secs(30)) => {
+            Err(laravel::abort_with(500, "the dump waited"))
+        }
     };
 
     let _ = session.kill();
@@ -286,6 +317,37 @@ async fn a_tenant_cant_keep_its_database_from_being_dropped_by_making_it_a_templ
     deleted.unwrap();
     assert_eq!(dumps_of("templated").len(), 1);
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (0, 0));
+    provisioning.drop().await;
+}
+
+#[laravel::test(app = common::with_deleting)]
+async fn a_lock_no_one_gives_up_fails_the_dump_and_keeps_the_tenant(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    suspended(&app, "locked").await;
+    let locked = tenant("locked").await;
+    // A superuser's session, which the provisioning role can't end, stands for one opened after the others ended.
+    let as_tenant = common::as_role(&locked.database, &locked.db_username, &locked.db_password);
+    common::sql(&as_tenant, "CREATE TABLE held (note text)".to_owned()).await;
+    as_tenant.disconnect();
+    let holding = common::server(&locked.database);
+    let mut lock = holding.begin().await.unwrap();
+    lock.query("LOCK TABLE held IN ACCESS EXCLUSIVE MODE")
+        .statement()
+        .await
+        .unwrap();
+
+    let deleting = Box::pin(laravel_rust_multi_tenant::delete("locked", "locked"));
+    let deleted = laravel::task::timeout(60.seconds(), deleting).await;
+
+    lock.rollback().await.unwrap();
+    holding.disconnect();
+    assert_eq!(deleted.expect("the dump gave up").unwrap_err().status(), 500);
+    let kept = tenant("locked").await;
+    assert_eq!(kept.status, TenantStatus::Suspended);
+    let failure = kept.failure.expect("why it failed");
+    assert!(failure.contains("LOCK TABLE") && failure.contains("timeout"), "{failure}");
+    assert!(dumps_of("locked").is_empty(), "no half dump is left");
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
     provisioning.drop().await;
 }
 

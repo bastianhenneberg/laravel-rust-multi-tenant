@@ -313,13 +313,13 @@ another database, such as the maintenance database `postgres` (`ALTER DATABASE <
 `WITH IS_TEMPLATE false CONNECTION LIMIT -1`, `GRANT CONNECT`, `ALTER ROLE … PASSWORD`), or override the settings for
 one session with its start options (`PGOPTIONS='-c local_preload_libraries= -c role=none
 -c default_transaction_read_only=off'`). Deleting does both: from the central database, it gives the role its password
-again, ends the role's sessions and sets the database back as it was made, then starts `pg_dump` with such options,
-which also go before what the role sets for itself (`ALTER ROLE … SET`).
+again, drops what the role set for itself (`ALTER ROLE … SET`), ends its sessions and sets the database back as it was
+made, then starts `pg_dump` with such options.
 
 That covers what the tenant set up before. It doesn't keep the tenant out for the time between: the role keeps its
 password and may still sign in, so a session opened after the role's sessions were ended, by anyone who knows the
-password, can change the database again before the dump or the drop, or hold a lock on a table that the dump waits
-behind until it is let go. Nothing is lost then: when the dump fails, nothing is dropped and the tenant stays
+password, can change the database again before the dump or the drop, or hold a lock on a table, for which the dump
+waits ten seconds and then fails. Nothing is lost then: when the dump fails, nothing is dropped and the tenant stays
 suspended, with why; when the drop fails, the tenant stays being deleted. Deleting it again sets everything back first.
 
 One thing the tenant can do still stops the dump: a table with `FORCE ROW LEVEL SECURITY`, which holds also for its

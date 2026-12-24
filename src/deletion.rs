@@ -28,11 +28,15 @@ const DUMP_PARAMETERS: [&str; 5] = ["host", "port", "sslmode", "sslrootcert", "a
 /// certificates, and the language of its messages.
 const DUMP_ENVIRONMENT: [&str; 5] = ["PATH", "HOME", "LANG", "LC_ALL", "LC_MESSAGES"];
 
-/// What every dump's session starts with, before the settings of the tenant's role, which it sets itself: a library
-/// to load that isn't there would keep `pg_dump` out. The others are those a restore starts with; each is known to
-/// every PostgreSQL still supported, as an unknown one would refuse the session. `pg_dump` sets its own timeouts.
+/// What every dump's session starts with, over the settings of the tenant's role, which it may set again itself after
+/// [`set_back`]: a library to load that isn't there would keep `pg_dump` out. The others are those a restore starts
+/// with; each is known to every PostgreSQL still supported, as an unknown one would refuse the session.
 const DUMP_OPTIONS: &str = "-c local_preload_libraries= -c role=none -c default_transaction_read_only=off \
-     -c statement_timeout=0 -c lock_timeout=0 -c idle_in_transaction_session_timeout=0";
+     -c statement_timeout=0 -c lock_timeout=0 -c idle_in_transaction_session_timeout=0 -c idle_session_timeout=0";
+
+/// How long the dump waits for a table another session locked, before it fails and the tenant stays suspended with why:
+/// whoever has the tenant's password can open a session again after [`set_back`] ended them, and hold a lock forever.
+const DUMP_WAITS_FOR_A_LOCK: &str = "--lock-wait-timeout=10s";
 
 /// At most this many dumps of one slug in one second; the next one is refused.
 const DUMPS_A_SECOND: u32 = 100;
@@ -227,7 +231,8 @@ async fn set_back(provisioner: &Provisioner, tenant: &Tenant) -> Result<(), Stri
     let verifier = postgres_protocol::password::scram_sha_256(tenant.db_password.as_bytes());
     provisioner
         .step(format!(
-            "ALTER ROLE {role} PASSWORD '{verifier}'; \
+            "ALTER ROLE {role} PASSWORD '{verifier}'; ALTER ROLE {role} RESET ALL; \
+             ALTER ROLE {role} IN DATABASE {database} RESET ALL; \
              SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = {}",
             literal(&tenant.db_username)
         ))
@@ -287,10 +292,11 @@ async fn dump(tenant: &Tenant, settings: &Settings) -> Result<PathBuf, String> {
     private_folder(folder).map_err(|error| format!("the folder {} couldn't be made: {error}", folder.display()))?;
     let stem = format!("{}-{}", tenant.slug, laravel::now().format("%Y%m%d-%H%M%S"));
     let partial = folder.join(format!(".{stem}.{}.dump.tmp", std::process::id()));
-    let arguments: [std::ffi::OsString; 7] = [
+    let arguments: [std::ffi::OsString; 8] = [
         "pg_dump".into(),
         "--format=custom".into(),
         "--no-password".into(),
+        DUMP_WAITS_FOR_A_LOCK.into(),
         "--file".into(),
         partial.clone().into_os_string(),
         "--dbname".into(),
@@ -376,8 +382,8 @@ pub(crate) fn folder_fault(config: &Config, folder: &Path) -> Option<String> {
     }
     if folder == resolved(&app.storage_path("")) {
         return Some(format!(
-            "the folder for deleted tenants' dumps `{}` is `storage` itself, which every dump would make `0700`: name a \
-             folder of their own with `keep_deleted_in`",
+            "the folder for deleted tenants' dumps `{}` is `storage` itself, which every dump would make `0700`: name \
+             a folder of their own with `keep_deleted_in`",
             folder.display()
         ));
     }
@@ -488,7 +494,8 @@ mod tests {
     #[test]
     fn a_dumps_address_keeps_the_server_and_leaves_out_the_password_and_the_drivers_own_parameters() {
         let address = dump_address(
-            "postgres://acme:secret@localhost/central_acme?host=/run/postgresql&statement_cache_capacity=0&sslmode=disable",
+            "postgres://acme:secret@localhost/central_acme?host=/run/postgresql\
+             &statement_cache_capacity=0&sslmode=disable",
         )
         .unwrap();
 
