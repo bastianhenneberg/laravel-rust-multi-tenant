@@ -8,12 +8,12 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::deletion::delete_queued;
-use crate::domains::CheckDomain;
+use crate::domains::{CheckDomain, PROOF_LABEL};
 use crate::operator::{TenantAction, TenantChange, TenantOperator, TenantSetting};
 use crate::provision::{discard_queued, queue};
 use crate::refusal::{Refusal, Refused};
 use crate::scope::central;
-use crate::{DomainKind, NewTenant, PROOF_LABEL, Tenant, TenantDomain, TenantStatus, run};
+use crate::{DomainKind, NewTenant, Tenant, TenantDomain, TenantStatus, run};
 
 /// Tenants on one page of the list.
 pub(crate) const PER_PAGE: u64 = 25;

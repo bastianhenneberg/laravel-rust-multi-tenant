@@ -19,7 +19,7 @@ use crate::settings::Settings;
 use crate::{DomainKind, Tenant, TenantDomain, TenantStatus};
 
 /// The label in front of a host whose TXT record proves the host is the tenant's: `_tenancy.example.com`.
-pub const PROOF_LABEL: &str = "_tenancy";
+pub(crate) const PROOF_LABEL: &str = "_tenancy";
 
 /// The longest name DNS allows, in bytes, without the trailing dot.
 const NAME_AT_MOST: usize = 253;
