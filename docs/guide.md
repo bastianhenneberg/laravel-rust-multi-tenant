@@ -469,8 +469,9 @@ if let Some(tenant) = current() {
 as one tenant inside another's returns to the outer tenant when it ends. `run` gives the work a context of its own, as a
 job gets: what the caller remembered for its request or command, such as a feature flag's value or a `laravel::once`
 value, the work neither sees nor changes, and no account is signed in inside it; the language the caller chose stays,
-and one the work chooses ends with it.
-What the work registers with `laravel::context::on_finish` runs when it ends, still as the tenant, before `run` returns.
+and one the work chooses ends with it. So a job that mails a tenant's customers runs in the language of whoever set it
+off; where they should read their own, set the language by the recipient. What the work registers with
+`laravel::context::on_finish` runs when it ends, still as the tenant, before `run` returns.
 After a tenant's password changed, `forget(tenant.id)` drops its connection, and the next request makes it again.
 
 What belongs to the whole installation rather than to one tenant, such as a switch of the process all tenants' requests
