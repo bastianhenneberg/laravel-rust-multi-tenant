@@ -14,11 +14,30 @@ fn texts(source: &str, from: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The names of the fields a source's inputs check, as a message about one says them.
+fn fields(source: &str) -> BTreeSet<String> {
+    source
+        .split("    #[validate(")
+        .skip(1)
+        .filter_map(|field| field.lines().nth(1)?.trim_start().split_once(": Option<"))
+        .map(|(name, _)| name.trim_start_matches("pub ").replace('_', " "))
+        .collect()
+}
+
 #[test]
 fn every_text_is_translated_into_german() {
     let german: BTreeMap<String, String> = serde_json::from_str(include_str!("../lang/de.json")).unwrap();
     let mut shown = texts(include_str!("refusal.rs"), "pub const fn message(");
     shown.extend(texts(include_str!("mcp.rs"), "    const fn description("));
+    for source in [
+        include_str!("http.rs"),
+        include_str!("mcp.rs"),
+        include_str!("operation.rs"),
+    ] {
+        let checked = fields(source);
+        assert!(!checked.is_empty());
+        shown.extend(checked);
+    }
 
     assert_eq!(german.into_keys().collect::<BTreeSet<_>>(), shown);
 }

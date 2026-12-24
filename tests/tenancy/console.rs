@@ -496,6 +496,27 @@ async fn a_tenants_settings_are_named_in_the_language_of_the_request(app: Applic
 }
 
 #[laravel::test(app = create)]
+async fn a_field_is_named_in_the_language_of_the_request(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+
+    // The sentence around the name is the framework's, which an application translates for all its forms.
+    for (language, slug, name) in [
+        ("de", "The Kürzel field is required.", "The Name field is required."),
+        ("en", "The slug field is required.", "The name field is required."),
+    ] {
+        let refused = json_client(app.post("/admin/tenants").acting_as(&ada))
+            .header("accept-language", language)
+            .json(json!({}))
+            .await;
+        refused.assert_unprocessable();
+        let errors = &refused.json()["errors"];
+        assert_eq!(errors["slug"][0], json!(slug), "{language}");
+        assert_eq!(errors["name"][0], json!(name), "{language}");
+    }
+    Ok(())
+}
+
+#[laravel::test(app = create)]
 async fn what_cant_be_taken_is_named_by_its_field_and_nothing_is_made(app: Application) -> laravel::Result<()> {
     let ada = User::operator().await?;
     tenant_row("acme", TenantStatus::Active).await;

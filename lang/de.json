@@ -26,5 +26,16 @@
     "This isn't an email address.": "Das ist keine E-Mail-Adresse.",
     "This slug is reserved.": "Dieses Kürzel ist reserviert.",
     "This slug makes the database's name too long: choose a shorter one.": "Mit diesem Kürzel wird der Name der Datenbank zu lang: Wähle ein kürzeres.",
-    "Type the tenant's slug exactly.": "Gib das Kürzel des Mandanten genau ein."
+    "Type the tenant's slug exactly.": "Gib das Kürzel des Mandanten genau ein.",
+    "admin": "Administration",
+    "confirmation": "Bestätigung",
+    "domain": "Domain",
+    "host": "Host",
+    "name": "Name",
+    "page": "Seite",
+    "search": "Suche",
+    "setting": "Einstellung",
+    "slug": "Kürzel",
+    "tenant": "Mandant",
+    "value": "Wert"
 }
