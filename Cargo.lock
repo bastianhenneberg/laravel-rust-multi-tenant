@@ -2374,6 +2374,7 @@ dependencies = [
  "axum",
  "base64",
  "bytes",
+ "tracing",
  "futures-util",
  "hmac",
  "inventory",

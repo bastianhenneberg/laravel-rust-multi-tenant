@@ -94,7 +94,7 @@ impl Provisioning {
     }
 
     /// The tenant's database's and role's name for `slug`.
-    fn name(&self, slug: &str) -> String {
+    pub(crate) fn name(&self, slug: &str) -> String {
         format!("{}_{slug}", self.central.0)
     }
 
@@ -700,7 +700,7 @@ async fn a_tenant_still_being_made_is_neither_suspended_nor_activated(app: Appli
 }
 
 /// Waits up to `seconds` for `check`.
-async fn until(seconds: u64, check: impl AsyncFn() -> bool) -> bool {
+pub(crate) async fn until(seconds: u64, check: impl AsyncFn() -> bool) -> bool {
     for _ in 0..seconds * 10 {
         if check().await {
             return true;
@@ -854,6 +854,67 @@ async fn a_database_of_the_tenants_name_that_isnt_its_stays_when_it_is_discarded
         "the other database stays"
     );
     common::sql(&admin, format!("DROP DATABASE {name}")).await;
+    provisioning.drop().await;
+}
+
+/// As a run killed before it made the tenant's role, while someone else made one of that name with a database.
+#[laravel::test(app = common::with_provisioning)]
+async fn a_role_of_the_tenants_name_that_isnt_its_stays_with_its_database_when_it_is_discarded(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    let name = provisioning.name("acme");
+    laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme"))
+        .await
+        .unwrap();
+    let admin = common::server("postgres");
+    laravel_rust_multi_tenant::forget(tenant("acme").await.id);
+    common::sql(&admin, format!("DROP DATABASE {name} WITH (FORCE)")).await;
+    common::sql(&admin, format!("DROP ROLE {name}")).await;
+    // Made by the provisioning role itself, which therefore could drop both.
+    let provisioner = connect(&common::provisioning_url(&provisioning.role, &provisioning.central.0));
+    common::sql(&provisioner, format!("CREATE ROLE {name} LOGIN")).await;
+    common::sql(
+        &provisioner,
+        format!("COMMENT ON ROLE {name} IS 'Made for something else'"),
+    )
+    .await;
+    common::sql(&provisioner, format!("GRANT {name} TO CURRENT_USER")).await;
+    common::sql(&provisioner, format!("CREATE DATABASE {name} OWNER {name}")).await;
+    provisioner.disconnect();
+    db::query!("UPDATE tenants SET status = 'provisioning' WHERE slug = 'acme'")
+        .update()
+        .await
+        .unwrap();
+
+    bounded(app.command("tenants:discard acme")).await.assert_successful();
+
+    assert_eq!(tenants().await, 0);
+    assert_eq!(
+        (provisioning.databases().await, provisioning.roles().await),
+        (1, 1),
+        "the other role stays with its database"
+    );
+    provisioning.drop().await;
+}
+
+/// A tenant made again has another password, so a role left of the first isn't its.
+#[laravel::test(app = common::with_provisioning)]
+async fn a_role_made_for_another_tenant_of_the_name_is_not_this_ones(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    laravel_rust_multi_tenant::create(NewTenant::new("acme", "Acme"))
+        .await
+        .unwrap();
+    laravel_rust_multi_tenant::forget(tenant("acme").await.id);
+    // As a central database made anew, whose tenant of the name is half made.
+    Tenant::query().delete().await.unwrap();
+    laravel_rust_multi_tenant::create_queued(NewTenant::new("acme", "Again"))
+        .await
+        .unwrap();
+    assert_eq!(status("acme").await, Some(TenantStatus::Provisioning));
+
+    bounded(app.command("tenants:discard acme")).await.assert_successful();
+
+    assert_eq!(tenants().await, 0);
+    assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
     provisioning.drop().await;
 }
 

@@ -13,6 +13,7 @@ use laravel::config::database::{ConnectionConfig, Source};
 use laravel::console::{Console, command};
 use laravel::db::{self, AssertSqlSafe, Connection, Transaction};
 use laravel::queue::{Queueable, job};
+use laravel_rust_support::sha256_hex;
 
 use crate::framework_gaps::tenant_processes::{note_next_job, tenant_process};
 use crate::refusal::{Refusal, Refused};
@@ -229,12 +230,11 @@ async fn make(
     settings: &Settings,
     failed: Failed,
 ) -> laravel::Result<Tenant> {
-    let mut made = Made::default();
-    let built = Box::pin(plan.build(provisioner, &tenant, settings, admin, &mut made)).await;
+    let built = Box::pin(plan.build(provisioner, &tenant, settings, admin)).await;
     if let Err(error) = built {
         return Err(laravel::abort_with(
             500,
-            match remove(provisioner, lock, &plan.name, &plan.slug, tenant.id, &made, failed).await {
+            match remove(provisioner, lock, &plan.central, &tenant, failed).await {
                 Ok(()) => format!("tenant `{}` wasn't made: {error}", plan.slug),
                 Err(left) => format!(
                     "tenant `{0}` wasn't made: {error}; {left}: once that is fixed, `tenants:discard {0}` removes the \
@@ -268,8 +268,9 @@ fn being_made(slug: &str) -> laravel::Error {
 
 /// Removes a tenant a stopped run left half made.
 ///
-/// A run is stopped as when its process is killed. This removes the tenant's database if its role owns it, its role,
-/// and its row. A tenant that is active or suspended, or being made right now, stays as it is.
+/// A run is stopped as when its process is killed. This removes the tenant's role, the database that role owns, and the
+/// tenant's row. A role of the tenant's name that wasn't made for it stays, with every database it owns, and the log
+/// says so. A tenant that is active or suspended, or being made right now, stays as it is.
 ///
 /// # Errors
 ///
@@ -300,21 +301,10 @@ pub async fn discard(slug: &str) -> laravel::Result<()> {
                 format!("tenant `{slug}` isn't half made any more"),
             ));
         }
-        let made = Made {
-            role: provisioner.role_exists(&tenant.db_username).await?,
-            database: provisioner.owns(&tenant.database, &tenant.db_username).await?,
-        };
-        remove(
-            &provisioner,
-            lock,
-            &tenant.database,
-            &slug,
-            tenant.id,
-            &made,
-            Failed::Remove,
-        )
-        .await
-        .map_err(|left| laravel::abort_with(500, format!("tenant `{slug}` wasn't discarded: {left}")))
+        let central = central_database(&settings)?;
+        remove(&provisioner, lock, &central, &tenant, Failed::Remove)
+            .await
+            .map_err(|left| laravel::abort_with(500, format!("tenant `{slug}` wasn't discarded: {left}")))
     })
     .await?
     .ok_or_else(|| being_made(&slug))
@@ -581,39 +571,39 @@ impl Plan {
         }
     }
 
-    /// Everything after the row; `made` notes each thing made, for the way back.
+    /// Everything after the row.
     async fn build(
         &self,
         provisioner: &Provisioner,
         tenant: &Tenant,
         settings: &Settings,
         admin: Option<&str>,
-        made: &mut Made,
     ) -> laravel::Result<()> {
         let role = quote(&self.name);
         let verifier = postgres_protocol::password::scram_sha_256(tenant.db_password.as_bytes());
-        let there_before = provisioner.role_exists(&self.name).await?;
+        let mark = role_mark(&self.central, tenant);
+        // One statement for the server, so the role is never there without its mark.
         let created = provisioner
             .step(format!(
                 "CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS \
-                 PASSWORD '{verifier}'"
+                 PASSWORD '{verifier}'; COMMENT ON ROLE {role} IS {}",
+                literal(&mark)
             ))
             .await;
         // laravel-rust 0.5 runs a statement once more on a new connection when the old one drops: if the role was made
-        // before the reply was lost, the second run finds it. It is the tenant's only if it wasn't there before, as
-        // read under the lock; one that was is never taken, nor removed on the way back.
+        // before the reply was lost, the second run finds it. The mark tells it from one anyone else made, which is
+        // never taken.
         if let Err(reason) = created
-            && (there_before || !provisioner.role_exists(&self.name).await?)
+            && !provisioner.has_role(&self.name, &mark).await?
         {
             return Err(laravel::abort_with(500, format!("its role couldn't be made: {reason}")));
         }
-        made.role = true;
         // The provisioning role acts as the tenant's while it makes the database the role's and closes it to others.
         provisioner
             .step(format!("GRANT {role} TO CURRENT_USER"))
             .await
             .map_err(|reason| laravel::abort_with(500, format!("its role couldn't be taken on: {reason}")))?;
-        let database = make_database(provisioner, &self.name, made).await;
+        let database = make_database(provisioner, &self.name).await;
         let given_up = provisioner.step(format!("REVOKE {role} FROM CURRENT_USER")).await;
         database?;
         given_up.map_err(|reason| laravel::abort_with(500, format!("its role couldn't be given up: {reason}")))?;
@@ -651,11 +641,11 @@ fn failed(what: &str, reason: Option<String>) -> String {
 }
 
 /// The tenant's database `name`, owned by its role of the same name, which this run made, and closed to every other.
-async fn make_database(provisioner: &Provisioner, name: &str, made: &mut Made) -> laravel::Result<()> {
+async fn make_database(provisioner: &Provisioner, name: &str) -> laravel::Result<()> {
     let role = quote(name);
     let created = provisioner.step(format!("CREATE DATABASE {role} OWNER {role}")).await;
     // As with the role, a second run finds the database the first made before its reply was lost. Only the role this
-    // run made owns it then; a database of that name owned by anyone else is never taken, nor removed on the way back.
+    // run made owns it then; a database of that name owned by anyone else is never taken.
     if let Err(reason) = created
         && !provisioner.owns(name, name).await?
     {
@@ -664,33 +654,34 @@ async fn make_database(provisioner: &Provisioner, name: &str, made: &mut Made) -
             format!("its database couldn't be made: {reason}"),
         ));
     }
-    made.database = true;
     provisioner
         .step(format!("REVOKE CONNECT, TEMPORARY ON DATABASE {role} FROM PUBLIC"))
         .await
         .map_err(|reason| laravel::abort_with(500, format!("its database couldn't be closed to others: {reason}")))
 }
 
-/// What a run made, so the way back removes that and nothing else.
-#[derive(Debug, Default)]
-struct Made {
-    role: bool,
-    database: bool,
+/// What the comment on the role made for `tenant` says, by which it is told from a role of the same name anyone else
+/// made. Only a role with `CREATEROLE` can write one, which a tenant's isn't. The hash ties it to the tenant's row: a
+/// tenant of the same name, made after a central database was made anew or in a copy of it, has another. Every role on
+/// the server can read it, and it gives nothing away: the password it is made from is 32 random characters.
+fn role_mark(central: &str, tenant: &Tenant) -> String {
+    let made_for = sha256_hex(format!("{central}\0{}\0{}", tenant.db_username, *tenant.db_password));
+    format!("Made by laravel-rust-multi-tenant for a tenant of {central}: {made_for}")
 }
 
-/// Removes what was made of the tenant `name`, its rows last and only when nothing else is left: a row that names a
-/// database or role still there keeps them in `tenants:list`. Decides on the tenant as read under `lock`, and only
-/// while it is still `provisioning`; what was left, if anything.
+/// Removes what was made of `tenant`: its role, the database that role owns, and its row last and only when nothing
+/// else is left, as a row that names a database or role still there keeps them in `tenants:list`. What bears the
+/// tenant's name but wasn't made for it stays. Decides on the tenant as read under `lock`, and only while it is still
+/// `provisioning`; what was left, if anything.
 async fn remove(
     provisioner: &Provisioner,
     lock: &mut Lock,
-    name: &str,
-    slug: &str,
-    id: i64,
-    made: &Made,
+    central: &str,
+    tenant: &Tenant,
     failed: Failed,
 ) -> Result<(), String> {
-    match lock.still_half_made(id).await {
+    let (slug, name) = (&tenant.slug, &tenant.database);
+    match lock.still_half_made(tenant.id).await {
         Ok(true) => {}
         Ok(false) => {
             return Err(format!(
@@ -703,31 +694,59 @@ async fn remove(
             ));
         }
     }
-    let quoted = quote(name);
-    let mut left = Vec::new();
-    if made.database {
-        // Dropping it takes acting as its owner again.
-        let _ = provisioner.step(format!("GRANT {quoted} TO CURRENT_USER")).await;
-        if provisioner
-            .step(format!("DROP DATABASE IF EXISTS {quoted} WITH (FORCE)"))
-            .await
-            .is_err()
-        {
-            left.push(format!("the database `{name}`"));
-        }
-    }
-    if made.role && provisioner.step(format!("DROP ROLE IF EXISTS {quoted}")).await.is_err() {
-        left.push(format!("the role `{name}`"));
-    }
-    if !left.is_empty() {
-        return Err(format!("{} could not be removed", left.join(" and ")));
+    let made = provisioner
+        .has_role(&tenant.db_username, &role_mark(central, tenant))
+        .await
+        .map_err(|error| format!("nothing was removed, as the role `{name}` couldn't be read: {error}"))?;
+    if made {
+        drop_made(provisioner, tenant).await?;
+    } else if provisioner.role_exists(&tenant.db_username).await.unwrap_or_default() {
+        tracing::warn!(
+            tenant = %slug,
+            role = %tenant.db_username,
+            "The role of the tenant's name stays, with its databases, as it wasn't made for this tenant"
+        );
     }
     if failed == Failed::Keep {
         return Ok(());
     }
-    lock.delete(id)
+    lock.delete(tenant.id)
         .await
         .map_err(|error| format!("the row of tenant `{slug}` could not be removed: {error}"))
+}
+
+/// Drops the database the half-made tenant's role owns, then the role; what was left, if anything.
+async fn drop_made(provisioner: &Provisioner, tenant: &Tenant) -> Result<(), String> {
+    let (database, role) = (quote(&tenant.database), quote(&tenant.db_username));
+    let owns = provisioner
+        .owns(&tenant.database, &tenant.db_username)
+        .await
+        .map_err(|error| {
+            format!(
+                "nothing was removed, as the database `{}` couldn't be read: {error}",
+                tenant.database
+            )
+        })?;
+    let mut left = Vec::new();
+    if owns {
+        // Dropping it takes acting as its owner again.
+        let _ = provisioner.step(format!("GRANT {role} TO CURRENT_USER")).await;
+        if provisioner
+            .step(format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
+            .await
+            .is_err()
+        {
+            left.push(format!("the database `{}`", tenant.database));
+        }
+    }
+    if provisioner.step(format!("DROP ROLE IF EXISTS {role}")).await.is_err() {
+        left.push(format!("the role `{}`", tenant.db_username));
+    }
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} could not be removed", left.join(" and ")))
+    }
 }
 
 /// Why `slug` can't be a tenant's subdomain label, if it can't.
@@ -931,6 +950,21 @@ impl Provisioner {
             .scalar::<bool>()
             .await?;
         Ok(exists == Some(true))
+    }
+
+    /// Whether `role` exists and bears `mark`, the comment it was made with.
+    async fn has_role(&self, role: &str, mark: &str) -> laravel::Result<bool> {
+        let marked = self
+            .0
+            .query(AssertSqlSafe(format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {} \
+                 AND shobj_description(oid, 'pg_authid') = {})",
+                literal(role),
+                literal(mark)
+            )))
+            .scalar::<bool>()
+            .await?;
+        Ok(marked == Some(true))
     }
 
     /// Whether a database named `database` exists, whoever owns it.
@@ -1187,8 +1221,7 @@ async fn create_command(
     }
 }
 
-/// Removes a tenant a stopped run left half made (`provisioning`): its database if its role owns it, its role, and
-/// its row.
+/// Removes a tenant a stopped run left half made (`provisioning`): its role, the database that role owns, and its row.
 #[command("tenants:discard")]
 async fn discard_command(
     /// The half-made tenant's slug.

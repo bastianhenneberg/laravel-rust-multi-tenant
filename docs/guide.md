@@ -137,19 +137,19 @@ This makes the tenant `acme`, ready at `acme.<host of APP_URL>`, in order:
 6. the status `active`.
 
 When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is
-touched. A connection lost while the role or the database is made doesn't stop the run: laravel-rust 0.5 makes it once
-more, and finds what the first try made, which the run takes as the tenant's only when no role of that name was there
-before, or the database belongs to the role it just made. A role or database of that name made by anyone else still
-stops the run, and stays as it is. The steps run in a task of their own, so a caller that stops waiting, as a job past its timeout, doesn't stop
-them halfway; two runs for one tenant never overlap. A process that is killed does stop them: its tenant stays
-`provisioning`, a new `tenants:create` for it says so, and `tenants:discard` removes it. A run holds a connection of the
-central pool for its lock and uses a second one, so the pool needs at least two (`DB_MAX_CONNECTIONS`). The lock is a
-transaction open for the whole run, migrations and setup command included: give the central connection a direct
-connection to PostgreSQL, not `PgBouncer` in transaction mode, and no `idle_in_transaction_session_timeout` for the
-application's role that a run could outlast. The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and
-the database's name has to stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server
-labels and the first label of each central host are reserved. The slug, the database and the role never change, which
-the table enforces.
+touched. The role bears a comment that says which tenant it was made for (`\du+` in `psql` shows it), and the database
+belongs to that role: by these two a run, its way back and `tenants:discard` know what is the tenant's. A connection
+lost while the role or the database is made doesn't stop the run: laravel-rust 0.5 makes it once more, and finds what
+the first try made. A role or database of that name made by anyone else still stops the run, and stays as it is. The
+steps run in a task of their own, so a caller that stops waiting, as a job past its timeout, doesn't stop them halfway;
+two runs for one tenant never overlap. A process that is killed does stop them: its tenant stays `provisioning`, a new
+`tenants:create` for it says so, and `tenants:discard` removes it. A run holds a connection of the central pool for its
+lock and uses a second one, so the pool needs at least two (`DB_MAX_CONNECTIONS`). The lock is a transaction open for
+the whole run, migrations and setup command included: give the central connection a direct connection to PostgreSQL, not
+`PgBouncer` in transaction mode, and no `idle_in_transaction_session_timeout` for the application's role that a run
+could outlast. The slug is a DNS label of 1 to 30 characters, a to z, 0 to 9 and `-`, and the database's name has to
+stay within PostgreSQL's 63 bytes; `www`, `admin`, `api`, the usual mail and name server labels and the first label of
+each central host are reserved. The slug, the database and the role never change, which the table enforces.
 
 The provider names where tenants live and what runs in a new one:
 
@@ -177,7 +177,7 @@ removes it.
 | --- | --- |
 | `tenants:create <slug> --name <name> [--admin <email>]` | Makes a tenant, as above; prints its host, never its password |
 | `tenants:list` | Id, slug, name, status, primary host and database of each tenant, one left `provisioning` too |
-| `tenants:discard <slug>` | Removes a tenant left `provisioning`: its database if its role owns it, its role, and its row |
+| `tenants:discard <slug>` | Removes a tenant left `provisioning`: its role, the database that role owns, and its row; a role of its name that wasn't made for it stays, with a line in the log |
 | `tenants:suspend <slug>` / `tenants:activate <slug>` | Its hosts answer `503`, and no worker or scheduler runs for it / it answers again |
 | `tenants:delete <slug>` | Dumps a suspended tenant's database, then drops it with its role and rows (see 6.) |
 
