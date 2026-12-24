@@ -1,5 +1,7 @@
 //! Work run as a tenant reaches its database and no other; outside, no tenant is current.
 
+use std::sync::Mutex;
+
 use laravel::db;
 use laravel::feature::{self, flag};
 use laravel::testing::prelude::*;
@@ -112,6 +114,35 @@ async fn canceled_work_of_another_tenant_inside_returns_to_the_first(_app: Appli
     assert_eq!(after, (Some("acme".to_owned()), Some("acme".to_owned())));
     acme.drop().await;
     globex.drop().await;
+}
+
+#[laravel::test(app = common::create)]
+async fn what_work_registers_for_its_end_runs_as_the_tenant_before_run_returns(_app: Application) {
+    static ENDED: Mutex<Vec<(Option<String>, String)>> = Mutex::new(Vec::new());
+    let acme = TestTenant::at("acme", "acme.example.test", true).await;
+
+    let answer = run(&acme.tenant, async {
+        laravel::context::on_finish(async || Err(laravel::Error::msg("a callback that fails is reported")));
+        laravel::context::on_finish(async || {
+            let database = first_database_now().await;
+            ENDED
+                .lock()
+                .unwrap()
+                .push((current().map(|tenant| tenant.slug), database));
+            Ok(())
+        });
+        assert!(ENDED.lock().unwrap().is_empty(), "not before the work's end");
+        7
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(answer, 7);
+    assert_eq!(
+        *ENDED.lock().unwrap(),
+        [(Some("acme".to_owned()), acme.database.clone())]
+    );
+    acme.drop().await;
 }
 
 /// Off unless a tenant, or the application, switches it on.

@@ -41,7 +41,8 @@ impl From<&Tenant> for CurrentTenant {
 ///
 /// The work runs in a context of its own, as a job does: what the caller's request or command remembered, such as the
 /// value of a feature flag or of `laravel::once`, it neither sees nor changes, and no account is signed in inside it.
-/// The language the caller chose stays.
+/// The language the caller chose stays. What the work registers with `laravel::context::on_finish` runs when it ends,
+/// still as `tenant`, before `run` returns.
 ///
 /// ```no_run
 /// # use laravel::db;
@@ -63,12 +64,12 @@ pub async fn run<T>(tenant: &Tenant, work: impl Future<Output = T> + Send) -> la
     let name = register(tenant, &settings)?;
     let context = own_context::fresh()?;
 
-    Ok(context.scope(serve(tenant, name, work)).await)
+    context.scope(serve(tenant, name, own_context::to_its_end(work))).await
 }
 
 /// Runs `work` as `tenant` in the context it is in: a request to one of the tenant's hosts, which is the tenant's from
 /// its start.
-pub(crate) async fn serve<T>(tenant: &Tenant, connection: String, work: impl Future<Output = T> + Send) -> T {
+pub(crate) async fn serve<T>(tenant: &Tenant, connection: String, work: impl Future<Output = T>) -> T {
     let current = CurrentTenant::from(tenant);
     db::using_connection(connection, async move {
         laravel::context::add(TENANT, &current.slug);

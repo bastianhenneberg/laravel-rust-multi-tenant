@@ -11,6 +11,9 @@
 //! as the language a request chose, which is the task's own. Not the request's signed-in account, its session or its
 //! token: an account of the application's own hosts is nobody in the tenant's database.
 //!
+//! A context's `on_finish` callbacks run only for the one that owns its work, which `Context::scope` doesn't: they
+//! would be dropped without a word. So the work runs with [`to_its_end`], as a job's does.
+//!
 //! laravel-rust 0.5 makes such a context only for its own crates, through `laravel_core::context::Internals`, which the
 //! `laravel` crate doesn't export; this package reaches it through a dependency on the core crate, `laravel-rust-core`,
 //! of the very version the framework pins. Once laravel-rust offers it, such as `Context::fresh()` or an
@@ -21,7 +24,17 @@ use laravel_core::context::Internals;
 
 /// A fresh context of the application whose work runs now, in its database transaction.
 pub(crate) fn fresh() -> laravel::Result<Context> {
-    Context::current()
-        .map(|context| context.fresh())
-        .ok_or_else(|| laravel::Error::msg("tenancy: a tenant's work runs inside the application"))
+    Ok(here()?.fresh())
+}
+
+/// Runs `work` as what the context it is in was made for, then the callbacks `work` registered with
+/// `laravel::context::on_finish`. They run where this is called: on the default connection of that moment, so call it
+/// inside the tenant's, or a callback would write to the central database.
+pub(crate) async fn to_its_end<T>(work: impl Future<Output = T>) -> laravel::Result<T> {
+    Ok(here()?.run_work(work).await)
+}
+
+/// The context of the work that runs now, with its default connection.
+fn here() -> laravel::Result<Context> {
+    Context::current().ok_or_else(|| laravel::Error::msg("tenancy: a tenant's work runs inside the application"))
 }
