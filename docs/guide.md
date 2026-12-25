@@ -436,10 +436,13 @@ With the feature `mcp`, `mcp::tools::<Holder>(area)` hands the same actions to l
 (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`,
 `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`),
 through the same functions, for the same people (`mcp::TenantHolder`): each asks `may_operate_tenants` before it reads
-its arguments, and in a tenant's scope the tools are switched off. It runs on laravel-rust-mcp-access 0.13, which runs a
+its arguments, and in a tenant's scope the tools are switched off. It runs on laravel-rust-mcp-access 0.14, which runs a
 writing call again when the database ends it for a conflict with another: what a tool does is written to the central
 database in the call's transaction, so a call run again does nothing twice, and `tenant_setting_change`, which writes to
 the tenant's database, sets the same value again.
+
+An agent that calls through an entrance of your own may do with these tools what the person it acts as may, deleting a
+tenant included. Hand an entrance only the tools its agents should have, picked by `Tool::name`.
 
 # No switch at run time
 

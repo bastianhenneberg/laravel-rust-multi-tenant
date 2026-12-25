@@ -67,7 +67,7 @@ pub trait TenantHolder: McpHolder {
     /// The application's user, whom the console asks whether they look after the tenants.
     type Operator: TenantOperator;
 
-    /// The person behind the token; none for a holder who is no person, such as a service account, whom the tools
+    /// The person behind the call; none for a holder who is no person, such as a service account, whom the tools
     /// answer "not found".
     fn tenant_operator(&self) -> Option<&Self::Operator>;
 }

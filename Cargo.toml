@@ -85,7 +85,7 @@ laravel-rust-support = "0.2.0"
 tracing = "0.1"
 # The sibling package for MCP (MIT): tokens, areas and the protocol, which the console's tools plug into rather than
 # speaking MCP themselves. Only with the `mcp` feature.
-laravel-rust-mcp-access = { version = "0.13.0", optional = true }
+laravel-rust-mcp-access = { version = "0.14.0", optional = true }
 
 [features]
 # The console's pages, which `laravel multi-tenant:ui` writes into the application.
@@ -115,7 +115,7 @@ tempfile = "3"
 # templates, so the tests without the `ui` feature still build the framework without them.
 laravel-rust-localization = { version = "0.8", default-features = false }
 # The audit log `TenantOperator::noted` writes to in its example, compiled as that doctest.
-laravel-rust-audit = "0.13"
+laravel-rust-audit = "0.14"
 # `ServiceExt::oneshot`, to send a request to the router the application serves and see the answer a fault at its
 # first request gives; already in the tree through the framework's axum.
 tower = { version = "0.5", default-features = false, features = ["util"] }
