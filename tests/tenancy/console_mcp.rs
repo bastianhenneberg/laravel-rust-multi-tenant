@@ -1,6 +1,8 @@
 //! The console's tools for MCP clients: for the same people as the pages, through the same functions, and asking for
 //! the right before they read a single argument.
 
+use std::sync::Arc;
+
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::update;
@@ -8,7 +10,10 @@ use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel_rust_api_tokens::{Abilities, Ability, ApiTokensServiceProvider, HasApiTokens, USER};
-use laravel_rust_mcp_access::{Access, McpAccessServiceProvider, McpArea, McpHolder, NewToken, Notice, Reach, issue};
+use laravel_rust_mcp_access::{
+    Access, Agent, Caller, McpAccessServiceProvider, McpArea, McpEntrance, McpHolder, NewToken, Notice, Reach, Tool,
+    issue,
+};
 use laravel_rust_multi_tenant::mcp::{TenantHolder, tools};
 use laravel_rust_multi_tenant::{DeleteTenant, ProvisionTenant, Tenant, TenantDomain, TenantStatus, run};
 use serde_json::Value;
@@ -649,5 +654,97 @@ async fn the_tools_are_switched_off_in_a_tenants_scope(app: Application) -> lara
         let in_tenant = run(&acme, tool.is_switched_on()).await??;
         assert!(!in_tenant, "{}", tool.name());
     }
+    Ok(())
+}
+
+/// Agents of a server the application trusts: the `x-agent` header names the account, `read` or `write` the access.
+struct Agents;
+
+impl McpEntrance for Agents {
+    type Holder = User;
+
+    const NAME: &'static str = "agents";
+
+    fn tools() -> Vec<Arc<dyn Tool<User>>> {
+        tools::<User>(Operations)
+    }
+
+    async fn caller(request: &Request) -> laravel::Result<Option<Caller<User>>> {
+        let header = request.header("x-agent").unwrap_or_default().to_owned();
+        let (name, access) = header.split_once(';').unwrap_or((header.as_str(), "write"));
+        let access = if access == "read" {
+            Access::Read
+        } else {
+            Access::ReadWrite
+        };
+        let user = User::query().filter(User::name.eq(name)).first().await?;
+        Ok(user.map(|user| Caller::new(user, Agent::new("person"), access)))
+    }
+}
+
+fn create_with_agents() -> Application {
+    console::configure()
+        .with_providers(|providers| {
+            providers.add(
+                ApiTokensServiceProvider::new::<User>()
+                    .prefix("ten")
+                    .abilities(Abilities::new(laravel_rust_mcp_access::abilities::<Operations>())),
+            );
+            providers.add(McpAccessServiceProvider::new(tools::<User>(Operations)).entrance::<Agents>());
+        })
+        .with_routing(|routing, _| {
+            routing
+                .api(|route| laravel_rust_mcp_access::entrance_routes::<Agents>(route, "/agents/mcp"))
+                .api_prefix("");
+        })
+        .create()
+}
+
+async fn call_as_agent(app: &Application, agent: &str, tool: &str, arguments: Value) -> Value {
+    let response = app
+        .post("/agents/mcp")
+        .header("x-agent", agent)
+        .header("mcp-protocol-version", "2025-11-25")
+        .json(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments },
+        }))
+        .await;
+    response.assert_ok();
+    response.json()
+}
+
+#[laravel::test(app = create_with_agents)]
+async fn an_agent_operates_the_tenants_only_as_far_as_its_person_and_its_entrance_may(
+    app: Application,
+) -> laravel::Result<()> {
+    User::operator().await?;
+    User::member().await?;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+    let domain = crate::console::custom_domain(&acme, "www.acme.test", false).await;
+    let _queue = queue::fake();
+
+    for (tool, arguments) in every_tool(acme.id, domain.id) {
+        let refused = call_as_agent(&app, "Bob", tool, arguments.clone()).await;
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            json!(NOT_FOUND),
+            "{tool} {arguments}"
+        );
+    }
+    let read_only = call_as_agent(&app, "Ada;read", "tenant_suspend", json!({ "tenant": acme.id })).await;
+    assert_eq!(
+        read_only["error"]["message"],
+        json!("Unknown tool: tenant_suspend"),
+        "{read_only}"
+    );
+    assert_eq!(status_of(acme.id).await, TenantStatus::Active);
+    assert_eq!(noted().await.len(), 0);
+
+    let done = call_as_agent(&app, "Ada", "tenant_suspend", json!({ "tenant": acme.id })).await;
+    assert_eq!(done["result"]["isError"], json!(false), "{done}");
+    assert_eq!(status_of(acme.id).await, TenantStatus::Suspended);
+    assert_eq!(noted().await.len(), 1);
+
     Ok(())
 }
