@@ -3,6 +3,21 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.7.0 – 2026-12-25
+
+The console's tools run on laravel-rust-mcp-access 0.14.
+
+### Upgrading
+
+- With `mcp`, raise `laravel-rust-mcp-access` to 0.14 in the same step. Without `mcp` nothing changes.
+- An entrance of your own for agents hands out only the tools you give it: one that has `tenant_delete` lets its agents
+  delete the tenants the person they act as may delete.
+- With `ui`, run `laravel multi-tenant:ui`, as after every update. There is no new migration.
+
+### Changed
+
+- **Breaking:** with `mcp`, `mcp::TenantHolder` and `mcp::tools` build on `laravel-rust-mcp-access` 0.14.
+
 ## 0.6.0 – 2026-12-24
 
 Discarding a tenant never drops a role or database that wasn't made for it, and the console says what it refuses in
