@@ -22,7 +22,7 @@ use laravel::view::Html;
 
 use laravel_rust_multi_tenant::{
     CheckDomain, DeleteTenant, DiscardTenant, DomainKind, ProvisionTenant, TenancyServiceProvider, Tenant,
-    TenantChange, TenantDomain, TenantOperator, TenantSetting, TenantStatus, current,
+    TenantChange, TenantDomain, TenantOperator, TenantSetting, TenantStatus, current, text,
 };
 
 use crate::common::{self, CENTRAL, TestTenant, as_role, sql, tenant_row};
@@ -97,8 +97,7 @@ impl TenantOperator for User {
         let slug = current().map_or_else(String::new, |tenant| tenant.slug);
         async move {
             db::query!("SELECT 1").scalar::<i32>().await?;
-            let label = if lang::locale() == "de" { "Vorschau" } else { "Beta" };
-            Ok(vec![TenantSetting::switch("beta", label, beta_of(&slug))])
+            Ok(vec![TenantSetting::switch("beta", text!("Beta"), beta_of(&slug))])
         }
     }
 
@@ -483,12 +482,19 @@ async fn a_tenants_settings_are_named_in_the_language_of_the_request(app: Applic
     let ada = User::operator().await?;
     let acme = TestTenant::at("acme", "acme.example.test", true).await;
 
-    for (language, label) in [("de", "Vorschau"), ("en", "Beta")] {
+    // The label's German is the application's, `tests/lang/de.json`; a switch's choices are the package's.
+    for (language, label, on, off) in [("de", "Vorschau", "An", "Aus"), ("en", "Beta", "On", "Off")] {
         let shown = json_client(app.get(format!("/admin/tenants/{}", acme.tenant.id)).acting_as(&ada))
             .header("accept-language", language)
             .await;
         shown.assert_ok();
-        assert_eq!(shown.json()["settings"][0]["label"], json!(label), "{language}");
+        let setting = &shown.json()["settings"][0];
+        assert_eq!(setting["label"], json!(label), "{language}");
+        assert_eq!(
+            setting["choices"],
+            json!([{ "value": "on", "label": on }, { "value": "off", "label": off }]),
+            "{language}"
+        );
     }
 
     acme.drop().await;

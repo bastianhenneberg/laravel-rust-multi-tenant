@@ -81,8 +81,6 @@ const en = {
     'tenants.show.discard_description': 'What the failed making left is removed, so the slug can be used again.',
     'tenants.show.confirmation': 'Type :slug to confirm',
     'tenants.show.cancel': 'Cancel',
-    'tenants.settings.on': 'On',
-    'tenants.settings.off': 'Off',
 };
 
 export type MessageKey = keyof typeof en;
@@ -166,8 +164,6 @@ const de: Record<MessageKey, string> = {
         'Was das fehlgeschlagene Anlegen übrig ließ, wird entfernt, damit das Kürzel wieder frei ist.',
     'tenants.show.confirmation': 'Zur Bestätigung :slug eingeben',
     'tenants.show.cancel': 'Abbrechen',
-    'tenants.settings.on': 'An',
-    'tenants.settings.off': 'Aus',
 };
 
 export const messages: Record<string, Record<MessageKey, string>> = { en, de };
@@ -189,10 +185,6 @@ function shared(translations: Translations | undefined, key: string): string | u
     return typeof found === 'string' ? found : undefined;
 }
 
-function isMessage(key: string): key is MessageKey {
-    return Object.hasOwn(en, key);
-}
-
 export function useTranslation() {
     const { locale, translations } = usePage<{ locale?: string; translations?: Translations }>().props;
     // Laravel names locales with an underscore ("pt_BR"), BCP 47 with a hyphen ("pt-BR"): the language comes first in both.
@@ -206,10 +198,5 @@ export function useTranslation() {
     return {
         locale: language,
         t,
-        /**
-         * A text the server names by a key, such as a setting's label: the application's or the console's wording of it,
-         * or the text itself when it is no key.
-         */
-        text: (text: string) => shared(translations, text) ?? (isMessage(text) ? t(text) : text),
     };
 }

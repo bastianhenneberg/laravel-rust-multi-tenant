@@ -9,7 +9,7 @@ use laravel::model::update;
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use laravel_rust_api_tokens::{Abilities, Ability, ApiTokensServiceProvider, HasApiTokens, USER};
+use laravel_rust_api_tokens::{Abilities, Ability, ApiTokensServiceProvider, HasApiTokens, USER, text};
 use laravel_rust_mcp_access::{
     Access, Agent, Caller, McpAccessServiceProvider, McpArea, McpEntrance, McpHolder, NewToken, Notice, Reach, Tool,
     issue,
@@ -30,7 +30,7 @@ impl McpArea for Operations {
     const ALL: &'static [Self] = &[Operations];
 
     fn ability(self) -> Ability {
-        const OPERATIONS: Ability = Ability::new("operations", "Operations").preselected();
+        const OPERATIONS: Ability = Ability::new("operations", text!("Operations")).preselected();
         OPERATIONS
     }
 }

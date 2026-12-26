@@ -3,6 +3,35 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.8.0 – 2026-12-25
+
+The label of a tenant's setting and of its choices is a `Text`, which only `text!("…")` makes, and the package says it
+in the language of the request.
+
+### Upgrading
+
+- Wrap each label of `TenantSetting::new`, `TenantSetting::switch` and `TenantChoice::new` in `text!`, which the crate
+  re-exports, and pass the English text where you passed a key or a text you translated yourself:
+  `TenantSetting::switch("billing", text!("Billing"), on)`. A key by name, such as `app.modules.billing`, doesn't
+  compile, nor does a plain string. Your application's `lang/<locale>.json` has the label's translation by its English
+  text; the package translates it when the setting is made, so make the settings in `tenant_settings`, as before.
+- With `mcp`, raise `laravel-rust-mcp-access` to the version on `laravel-rust-api-tokens` 0.10 in the same step.
+- With `ui`, run `laravel multi-tenant:ui`, as after every update. There is no new migration.
+
+### Changed
+
+- **Breaking:** `TenantSetting::new`, `TenantSetting::switch` and `TenantChoice::new` take the label as a `Text` and
+  put it into `label` in the request's language, so the console's page and its tools show the same words. Made outside
+  the application, as in a plain unit test, they panic, as `lang::get!` does. The crate re-exports `Text` and `text!`
+  from `laravel-rust-support` 0.2.1.
+- A switch's choices are `On` and `Off`, with their German in the package's `lang/de.json`, where they were keys of the
+  console's own wording, `tenants.settings.on` and `tenants.settings.off`.
+
+### Removed
+
+- On the console's page, the lookup of a setting's label among the application's and the console's wording: the label
+  arrives in the reader's language.
+
 ## 0.7.0 – 2026-12-25
 
 The console's tools run on laravel-rust-mcp-access 0.14.

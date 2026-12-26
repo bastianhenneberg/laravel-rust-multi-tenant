@@ -14,6 +14,16 @@ fn texts(source: &str, from: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The texts a source's code spells with `text!`, leaving out its comments and their examples.
+fn spelled(source: &str) -> BTreeSet<String> {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split("text!(\"").skip(1))
+        .filter_map(|text| text.split_once("\")").map(|(text, _)| text.to_owned()))
+        .collect()
+}
+
 /// The labels of the fields a source's inputs check, as a message about one says them. A required field needs one:
 /// without it the message says the field's key, whose translation would be every form's of the application.
 fn labels(source: &str) -> BTreeSet<String> {
@@ -36,6 +46,7 @@ fn every_text_is_translated_into_german() {
     let german: BTreeMap<String, String> = serde_json::from_str(include_str!("../lang/de.json")).unwrap();
     let mut shown = texts(include_str!("refusal.rs"), "pub const fn message(");
     shown.extend(texts(include_str!("mcp.rs"), "    const fn description("));
+    shown.extend(spelled(include_str!("operator.rs")));
     for source in [
         include_str!("http.rs"),
         include_str!("mcp.rs"),

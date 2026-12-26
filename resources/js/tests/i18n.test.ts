@@ -15,20 +15,7 @@ function translationIn(locale: string, translations = {}) {
 describe('the translation', () => {
     it("takes the application's wording, shared by whole keys or by groups", () => {
         for (const translations of [{ 'tenants.title': 'Ours' }, { tenants: { title: 'Ours' } }]) {
-            const { t, text } = translationIn('en', translations);
-
-            expect(t('tenants.title')).toBe('Ours');
-            expect(text('tenants.title')).toBe('Ours');
+            expect(translationIn('en', translations).t('tenants.title')).toBe('Ours');
         }
-    });
-
-    it("words a setting's label the application names by a key of its own", () => {
-        for (const translations of [{ 'app.settings.plan': 'Plan' }, { app: { settings: { plan: 'Plan' } } }]) {
-            expect(translationIn('en', translations).text('app.settings.plan')).toBe('Plan');
-        }
-    });
-
-    it('shows a text that is no key as it is', () => {
-        expect(translationIn('de').text('Plan of the customer')).toBe('Plan of the customer');
     });
 });

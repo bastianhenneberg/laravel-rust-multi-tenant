@@ -22,7 +22,7 @@ import { useTranslation } from '../../../vendor/multi-tenant/i18n';
 type Asked = { kind: 'suspend' } | { kind: 'delete' } | { kind: 'remove'; domain: TenantDomainShown; href: string };
 
 export default function Show({ shown, urls, domain_links, index }: PageProps<'vendor/multi-tenant/Show'>) {
-    const { t, text } = useTranslation();
+    const { t } = useTranslation();
     const { url } = usePage();
     const { tenant } = shown;
     const [asked, setAsked] = useState<Asked>();
@@ -122,8 +122,6 @@ export default function Show({ shown, urls, domain_links, index }: PageProps<'ve
                         <SettingField
                             key={setting.name}
                             setting={setting}
-                            label={text(setting.label)}
-                            choiceLabel={text}
                             disabled={processing}
                             onChange={(value) =>
                                 visit('put', `${urls.settings}/${encodeURIComponent(setting.name)}`, { value })
@@ -295,14 +293,10 @@ function AddDomain({ action }: { action: string }) {
 
 function SettingField({
     setting,
-    label,
-    choiceLabel,
     disabled,
     onChange,
 }: {
     setting: TenantSettingShown;
-    label: string;
-    choiceLabel: (label: string) => string;
     disabled: boolean;
     onChange: (value: string) => void;
 }) {
@@ -310,7 +304,7 @@ function SettingField({
 
     return (
         <Field>
-            <FieldLabel htmlFor={id}>{label}</FieldLabel>
+            <FieldLabel htmlFor={id}>{setting.label}</FieldLabel>
             <Select value={setting.value} onValueChange={onChange} disabled={disabled}>
                 <SelectTrigger id={id} className="w-full sm:w-64">
                     <SelectValue />
@@ -318,7 +312,7 @@ function SettingField({
                 <SelectContent>
                     {setting.choices.map((choice) => (
                         <SelectItem key={choice.value} value={choice.value}>
-                            {choiceLabel(choice.label)}
+                            {choice.label}
                         </SelectItem>
                     ))}
                 </SelectContent>

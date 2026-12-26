@@ -391,7 +391,7 @@ reach: it is noted first, and the note is undone when setting it fails.
 # use user::User;
 # struct Billing;
 # impl Billing { async fn is_on() -> laravel::Result<bool> { Ok(true) } }
-use laravel_rust_multi_tenant::{TenantAction, TenantChange, TenantOperator, TenantSetting};
+use laravel_rust_multi_tenant::{TenantAction, TenantChange, TenantOperator, TenantSetting, text};
 
 impl TenantOperator for User {
     async fn may_operate_tenants(&self) -> laravel::Result<bool> {
@@ -405,7 +405,7 @@ impl TenantOperator for User {
 
     // Optional: read and set in the tenant's scope, as on its own pages.
     async fn tenant_settings(&self) -> laravel::Result<Vec<TenantSetting>> {
-        Ok(vec![TenantSetting::switch("billing", "app.modules.billing", Billing::is_on().await?)])
+        Ok(vec![TenantSetting::switch("billing", text!("Billing"), Billing::is_on().await?)])
     }
 }
 
@@ -417,6 +417,10 @@ routing.web(|route| {
 # });
 # }
 ```
+
+A setting's label and those of its choices are spelled in English with `text!`, which the crate re-exports, and said in
+the language of the request: build the settings in `tenant_settings`, as above, never ahead in a `static`. The
+package has German for a switch's `On` and `Off`; your application's `lang/<locale>.json` has the labels.
 
 `routes` mounts `/tenants` and what changes a tenant below it. At a tenant's host and in a tenant's process they answer
 `404` before anything else runs, the login too; to someone `may_operate_tenants` says no to, `404` as well, before their
@@ -436,7 +440,7 @@ With the feature `mcp`, `mcp::tools::<Holder>(area)` hands the same actions to l
 (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`,
 `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`),
 through the same functions, for the same people (`mcp::TenantHolder`): each asks `may_operate_tenants` before it reads
-its arguments, and in a tenant's scope the tools are switched off. It runs on laravel-rust-mcp-access 0.14, which runs a
+its arguments, and in a tenant's scope the tools are switched off. It runs on laravel-rust-mcp-access 0.15, which runs a
 writing call again when the database ends it for a conflict with another: what a tool does is written to the central
 database in the call's transaction, so a call run again does nothing twice, and `tenant_setting_change`, which writes to
 the tenant's database, sets the same value again.

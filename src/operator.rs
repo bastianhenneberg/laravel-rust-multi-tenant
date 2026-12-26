@@ -1,10 +1,11 @@
 //! Who looks after the tenants, what of each tenant they may set, and what the application's log hears of it.
 
 use laravel::auth::Authenticatable;
+use laravel::lang;
 use serde::Serialize;
 
 use crate::settings::Settings;
-use crate::{Tenant, current};
+use crate::{Tenant, Text, current, text};
 
 /// The application's user, whom the console asks whether they look after the tenants, and who is named for what they
 /// change.
@@ -155,13 +156,42 @@ impl TenantAction {
 }
 
 /// A setting of a tenant the console shows and sets, such as a module's switch or its theme.
+///
+/// Its label and those of its choices are spelled in English with [`text!`](crate::text!) and said in the language of
+/// the request it is made in, so make it in [`TenantOperator::tenant_settings`], never ahead in a `static`.
+///
+/// ```no_run
+/// use laravel_rust_multi_tenant::{TenantChoice, TenantSetting, text};
+///
+/// let plan = TenantSetting::new(
+///     "plan",
+///     text!("Plan"),
+///     "basic",
+///     vec![TenantChoice::new("basic", text!("Basic")), TenantChoice::new("pro", text!("Pro"))],
+/// );
+/// let billing = TenantSetting::switch("billing", text!("Billing"), true);
+/// ```
+///
+/// A label is a [`Text`](crate::Text): neither a plain string nor a key by name compiles.
+///
+/// ```compile_fail,E0308
+/// use laravel_rust_multi_tenant::TenantSetting;
+///
+/// let billing = TenantSetting::switch("billing", "Billing", true);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use laravel_rust_multi_tenant::{TenantSetting, text};
+///
+/// let billing = TenantSetting::switch("billing", text!("app.modules.billing"), true);
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS), ts(rename = "TenantSettingShown"))]
 #[non_exhaustive]
 pub struct TenantSetting {
     /// Its name, which [`TenantOperator::change_tenant_setting`] gets back.
     pub name: String,
-    /// What the console calls it: a key of the application's translations, or the text itself.
+    /// What the console calls it, in the language of the request it was made in.
     pub label: String,
     /// The value it has now, one of `choices`.
     pub value: String,
@@ -171,31 +201,34 @@ pub struct TenantSetting {
 
 impl TenantSetting {
     /// The setting `name`, called `label`, now `value`, one of `choices`.
+    ///
+    /// # Panics
+    ///
+    /// Outside the application, as `lang::get!` does: make it while a request or a command runs.
     #[must_use]
-    pub fn new(
-        name: impl Into<String>,
-        label: impl Into<String>,
-        value: impl Into<String>,
-        choices: Vec<TenantChoice>,
-    ) -> Self {
+    pub fn new(name: impl Into<String>, label: Text, value: impl Into<String>, choices: Vec<TenantChoice>) -> Self {
         Self {
             name: name.into(),
-            label: label.into(),
+            label: lang::get!(label.english()),
             value: value.into(),
             choices,
         }
     }
 
     /// A switch, `on` or `off`.
+    ///
+    /// # Panics
+    ///
+    /// Outside the application, as `lang::get!` does: make it while a request or a command runs.
     #[must_use]
-    pub fn switch(name: impl Into<String>, label: impl Into<String>, on: bool) -> Self {
+    pub fn switch(name: impl Into<String>, label: Text, on: bool) -> Self {
         Self::new(
             name,
             label,
             if on { "on" } else { "off" },
             vec![
-                TenantChoice::new("on", "tenants.settings.on"),
-                TenantChoice::new("off", "tenants.settings.off"),
+                TenantChoice::new("on", text!("On")),
+                TenantChoice::new("off", text!("Off")),
             ],
         )
     }
@@ -208,17 +241,21 @@ impl TenantSetting {
 pub struct TenantChoice {
     /// The value.
     pub value: String,
-    /// What the console calls it: a key of the application's translations, or the text itself.
+    /// What the console calls it, in the language of the request it was made in.
     pub label: String,
 }
 
 impl TenantChoice {
     /// The value `value`, called `label`.
+    ///
+    /// # Panics
+    ///
+    /// Outside the application, as `lang::get!` does: make it while a request or a command runs.
     #[must_use]
-    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+    pub fn new(value: impl Into<String>, label: Text) -> Self {
         Self {
             value: value.into(),
-            label: label.into(),
+            label: lang::get!(label.english()),
         }
     }
 }

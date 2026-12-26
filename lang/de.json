@@ -6,6 +6,8 @@
     "Lets a suspended tenant answer again.": "Lässt einen gesperrten Mandanten wieder antworten.",
     "Looks at a customer's domain's TXT record soon, rather than when it is due.": "Prüft den TXT-Eintrag der Domain eines Kunden bald, statt erst, wenn er dran ist.",
     "Makes a proven domain the tenant's primary host, which its other hosts lead to.": "Macht eine belegte Domain zum Haupthost des Mandanten, zu dem seine anderen Hosts führen.",
+    "Off": "Aus",
+    "On": "An",
     "One tenant with its domains, the TXT record that proves each customer's domain, and its settings (`null` while its database doesn't answer).": "Ein Mandant mit seinen Domains, dem TXT-Eintrag, der jede Domain eines Kunden belegt, und seinen Einstellungen (`null`, solange seine Datenbank nicht antwortet).",
     "Removes a customer's domain that isn't the tenant's primary host.": "Entfernt die Domain eines Kunden, die nicht der Haupthost des Mandanten ist.",
     "Sets one of a tenant's settings, as `tenant_show` lists them, to one of its choices.": "Setzt eine der Einstellungen eines Mandanten, wie `tenant_show` sie nennt, auf eine ihrer Möglichkeiten.",

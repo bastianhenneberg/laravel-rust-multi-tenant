@@ -30,7 +30,7 @@ use crate::{Tenant, TenantStatus};
 /// # impl laravel_rust_mcp_access::McpArea for Area {
 /// #     const ALL: &'static [Self] = &[Area::Admin];
 /// #     fn ability(self) -> laravel_rust_api_tokens::Ability {
-/// #         laravel_rust_api_tokens::Ability::new("admin", "Administration")
+/// #         laravel_rust_api_tokens::Ability::new("admin", laravel_rust_api_tokens::text!("Administration"))
 /// #     }
 /// # }
 /// # pub enum Actor { Person(User), Service(i64) }
