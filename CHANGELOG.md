@@ -3,6 +3,15 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.8.1 – 2026-12-26
+
+### Fixed
+
+- With `mcp`, the tenants' tools refuse a field they don't take under its own name instead of passing over it, after
+  the operator's right, the tenant and its state are checked; what the tool did is rolled back, and changing a
+  setting, which the tenant's own database keeps, refuses it before it writes. It needs laravel-rust-mcp-access
+  0.15.2, which the dependency now names, and each tool's schema says `additionalProperties: false`.
+
 ## 0.8.0 – 2026-12-26
 
 The label of a tenant's setting and of its choices is a `Text`, which only `text!("…")` makes, and the package says it
