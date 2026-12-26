@@ -11,8 +11,8 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel_rust_api_tokens::{Abilities, Ability, ApiTokensServiceProvider, HasApiTokens, USER, text};
 use laravel_rust_mcp_access::{
-    Access, Agent, Caller, McpAccessServiceProvider, McpArea, McpEntrance, McpHolder, NewToken, Notice, Reach, Tool,
-    issue,
+    ARGUMENT_UNKNOWN, Access, Agent, Caller, McpAccessServiceProvider, McpArea, McpEntrance, McpHolder, NewToken,
+    Notice, Reach, Tool, issue,
 };
 use laravel_rust_multi_tenant::mcp::{TenantHolder, tools};
 use laravel_rust_multi_tenant::{DeleteTenant, ProvisionTenant, Tenant, TenantDomain, TenantStatus, run};
@@ -205,6 +205,18 @@ async fn the_tools_speak_the_language_of_the_application(app: Application) -> la
         unnamed["structuredContent"]["errors"]["setting"][0],
         json!("The Einstellung field is required.")
     );
+
+    let unknown = call(
+        &app,
+        &token,
+        "tenant_show",
+        json!({ "tenant": acme.id, "surplus": true }),
+    )
+    .await;
+    assert_eq!(
+        unknown["structuredContent"]["errors"]["surplus"][0],
+        json!("Dieses Feld kennt das Werkzeug nicht.")
+    );
     Ok(())
 }
 
@@ -225,9 +237,13 @@ async fn someone_who_doesnt_look_after_the_tenants_finds_nothing_before_their_ar
 
     for holder in [&bob, &robot] {
         let token = token(holder).await?;
-        for (tool, arguments) in every_tool(acme.id, domain.id) {
+        for (tool, mut arguments) in every_tool(acme.id, domain.id) {
             let refused = call(&app, &token, tool, arguments.clone()).await;
             assert_eq!(refused["isError"], json!(true), "{tool} {arguments}");
+            assert_eq!(refused["content"][0]["text"], json!(NOT_FOUND), "{tool} {arguments}");
+
+            arguments["surplus"] = json!(true);
+            let refused = call(&app, &token, tool, arguments.clone()).await;
             assert_eq!(refused["content"][0]["text"], json!(NOT_FOUND), "{tool} {arguments}");
         }
     }
@@ -311,6 +327,74 @@ async fn invalid_arguments_are_named_by_their_field(app: Application) -> laravel
 
     assert_eq!(Tenant::query().count().await?, 1);
     assert_eq!(noted().await, []);
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_field_no_tool_takes_is_refused_by_name_and_changes_nothing(app: Application) -> laravel::Result<()> {
+    let ada = User::operator().await?;
+    let token = token(&ada).await?;
+    // Each tool would do its work without the field: acme may be activated or deleted, its proven domain made primary
+    // or removed, and initech suspended. What they did is rolled back.
+    let acme = tenant_row("acme", TenantStatus::Suspended).await;
+    let initech = tenant_row("initech", TenantStatus::Active).await;
+    let domain = crate::console::custom_domain(&acme, "www.acme.test", true).await;
+    let domains = TenantDomain::query().count().await?;
+    let queue = queue::fake();
+
+    let mut called = Vec::new();
+    for (tool, mut arguments) in every_tool(acme.id, domain.id) {
+        if called.contains(&tool) {
+            continue;
+        }
+        called.push(tool);
+        if tool == "tenant_suspend" {
+            arguments["tenant"] = json!(initech.id);
+        }
+        arguments["surplus"] = json!(true);
+        let refused = call(&app, &token, tool, arguments.clone()).await;
+        assert_eq!(refused["isError"], json!(true), "{tool} {arguments}");
+        assert_eq!(
+            refused["structuredContent"]["errors"],
+            json!({ "surplus": [ARGUMENT_UNKNOWN] }),
+            "{tool}: {refused}"
+        );
+    }
+    let listed = rpc(&app, &token, "tools/list", json!({})).await.json();
+    let tools = listed["result"]["tools"].as_array().cloned().unwrap_or_default();
+    assert_eq!(called.len(), tools.len(), "every tool was called");
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["inputSchema"]["additionalProperties"] == json!(false)),
+        "{listed}"
+    );
+
+    assert_eq!(Tenant::query().count().await?, 2);
+    assert_eq!(status_of(acme.id).await, TenantStatus::Suspended);
+    assert_eq!(status_of(initech.id).await, TenantStatus::Active);
+    assert_eq!(TenantDomain::query().count().await?, domains);
+    assert!(
+        !TenantDomain::find_or_fail(domain.id).await?.is_primary,
+        "the proven domain isn't made primary"
+    );
+    queue.assert_nothing_pushed();
+    assert_eq!(noted().await, []);
+
+    // Without the field, the same calls do their work.
+    let made_primary = call(
+        &app,
+        &token,
+        "tenant_domain_primary",
+        json!({ "tenant": acme.id, "domain": domain.id }),
+    )
+    .await;
+    assert_eq!(made_primary["isError"], json!(false), "{made_primary}");
+    assert!(TenantDomain::find_or_fail(domain.id).await?.is_primary);
+    let activated = call(&app, &token, "tenant_activate", json!({ "tenant": acme.id })).await;
+    assert_eq!(activated["isError"], json!(false), "{activated}");
+    assert_eq!(status_of(acme.id).await, TenantStatus::Active);
+
     Ok(())
 }
 
@@ -482,6 +566,21 @@ async fn the_tools_add_domains_and_set_settings_as_the_pages_do(app: Application
         json!("_tenancy.shop.initech.test"),
         "{added}"
     );
+
+    // With a field the tool doesn't take, the tenant's own database, which no rollback reaches, keeps its setting.
+    let refused = call(
+        &app,
+        &token,
+        "tenant_setting_change",
+        json!({ "tenant": initech.id, "setting": "beta", "value": "on", "surplus": true }),
+    )
+    .await;
+    assert_eq!(
+        refused["structuredContent"]["errors"],
+        json!({ "surplus": [ARGUMENT_UNKNOWN] }),
+        "{refused}"
+    );
+    assert!(!beta_of("initech"));
 
     let changed = call(
         &app,

@@ -12,7 +12,9 @@ use std::sync::Arc;
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::InvalidInput;
-use laravel_rust_mcp_access::{Called, Effect, McpHolder, McpRequest, SwitchedOn, Tool, arguments};
+use laravel_rust_mcp_access::{
+    Called, Effect, McpHolder, McpRequest, SwitchedOn, Tool, arguments, refuse_unknown_arguments,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -337,6 +339,8 @@ impl Action {
             }
             Self::SettingChange => {
                 let changed: Setting = arguments(input).await?;
+                // The setting lives in the tenant's database, which the call's transaction doesn't roll back.
+                refuse_unknown_arguments()?;
                 Box::pin(operation::change_setting(
                     operator,
                     &tenant,
@@ -376,7 +380,11 @@ impl<H: TenantHolder> Tool<H> for TenantTool<H> {
 
     fn input_schema(&self) -> Map<String, Value> {
         match self.action.schema() {
-            Value::Object(schema) => schema,
+            // It names every field the tool takes, and the server refuses a call with any other.
+            Value::Object(mut schema) => {
+                schema.insert("additionalProperties".to_owned(), Value::Bool(false));
+                schema
+            }
             _ => Map::new(),
         }
     }
