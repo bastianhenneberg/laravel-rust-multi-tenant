@@ -3,7 +3,7 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
-## 0.8.0 – 2026-12-25
+## 0.8.0 – 2026-12-26
 
 The label of a tenant's setting and of its choices is a `Text`, which only `text!("…")` makes, and the package says it
 in the language of the request.
@@ -15,7 +15,7 @@ in the language of the request.
   `TenantSetting::switch("billing", text!("Billing"), on)`. A key by name, such as `app.modules.billing`, doesn't
   compile, nor does a plain string. Your application's `lang/<locale>.json` has the label's translation by its English
   text; the package translates it when the setting is made, so make the settings in `tenant_settings`, as before.
-- With `mcp`, raise `laravel-rust-mcp-access` to the version on `laravel-rust-api-tokens` 0.10 in the same step.
+- With `mcp`, raise `laravel-rust-mcp-access` to 0.15 and `laravel-rust-api-tokens` to 0.10 in the same step.
 - With `ui`, run `laravel multi-tenant:ui`, as after every update. There is no new migration.
 
 ### Changed
