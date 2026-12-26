@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Runs the steps of CI's Rust job with the Rust it uses, .github/rust-version, in the official rust image, against a
-# Postgres 18 of its own as CI's service. The local toolchain may be another one, and a newer clippy finds what an older
-# one doesn't. `scripts/rust-like-ci.sh 1.101.0` tries another version, as before raising .github/rust-version. Run it
-# on a clean checkout: `cargo package` refuses uncommitted changes.
+# Runs the steps of CI's Rust job with the Rust it uses, .github/rust-version, in Docker, against a Postgres 18 of its
+# own as CI's service. The local toolchain may be another one, and a newer clippy finds what an older one doesn't.
+# `scripts/rust-like-ci.sh 1.102.0` tries another version, as before raising .github/rust-version. Run it on a clean
+# checkout: `cargo package` refuses uncommitted changes. The Rust comes from rustup on the image rust:1, and the image
+# with it is kept: Docker Hub may get the image of a release only days after it.
 #
 # Downloads and builds are kept in ~/.cache/laravel-rust-multi-tenant-ci/<version>, owned by you; delete the folder to free
 # the space. The database and its network are removed at the end.
@@ -16,7 +17,8 @@ run="laravel-rust-multi-tenant-ci-$$"
 mkdir -p "$cache/cargo" "$cache/target"
 
 # pg_dump and pg_restore of the server's version, from PostgreSQL's own repository: deleting a tenant dumps its database.
-printf '%s\n' "FROM rust:$version" 'RUN rustup component add rustfmt clippy' \
+printf '%s\n' 'FROM rust:1' \
+    "RUN rustup toolchain install $version --profile minimal -c rustfmt,clippy && rustup default $version" \
     'RUN apt-get update && apt-get install -y --no-install-recommends postgresql-common \' \
     ' && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \' \
     ' && apt-get install -y --no-install-recommends postgresql-client-18 && rm -rf /var/lib/apt/lists/*' |
