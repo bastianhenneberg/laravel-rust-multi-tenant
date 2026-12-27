@@ -298,8 +298,8 @@ impl TenantDomain {
     ///
     /// # Errors
     ///
-    /// `404` when the domain is gone; `422` when it isn't proven; `409` when another change to the tenant's primary
-    /// host came at the same moment; `500` when the central database can't be written.
+    /// `404` when the domain is gone; `422` when it isn't proven; `409` when a write of the application's own
+    /// changed the tenant's primary host at the same moment; `500` when the central database can't be written.
     pub async fn make_primary(&self) -> laravel::Result<()> {
         let (id, tenant_id, host) = (self.id, self.tenant_id, self.host.clone());
         let made = Box::pin(central({
@@ -332,8 +332,8 @@ impl TenantDomain {
         }))
         .await;
         match made {
-            // The table allows one primary host per tenant; a lapse that hands it back to the subdomain at this moment
-            // wins, and this change is the one to make again.
+            // The table allows one primary host per tenant. The package's own changes take turns, so only a write of
+            // the application's own can come at this moment; it wins, and this change is the one to make again.
             Err(error) if db::is_unique_violation(&error) => Err(laravel::abort_with(
                 409,
                 format!("the primary host of `{host}`'s tenant changed at the same moment: try again"),
