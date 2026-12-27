@@ -368,7 +368,15 @@ tenant. Every change is noted to the application, such as for its audit log, in 
 connection that makes it: when `noted` fails, the change is undone and the caller gets the error, and a job the change
 queued is never pushed. `noted` runs inside that transaction, so it stays short and sends no mail; what has to follow
 the change goes into a job or `db::after_commit`. A setting lives in the tenant's database, out of that transaction's
-reach: it is noted first, and the note is undone when setting it fails.
+reach: it is noted first, and the note is undone when setting it fails. The value a note calls old is the one the change
+replaced, also when two people change a tenant's primary host or a setting through the console at once: the second waits
+for the first. A setting changed on the tenant's own pages at that moment waits for neither.
+
+Only the console and its MCP tools note a change. The commands of 4. and 5., such as `tenants:suspend` and
+`tenants:domains:add`, and functions such as `create`, `delete` and `Tenant::add_domain` change a tenant without
+calling `noted`, as no signed-in person stands behind them: your audit log has no entry of a tenant suspended from the
+shell. Where it must have one, make the change in the console, or write the entry in your own code that calls the
+package's function.
 
 ```rust,no_run
 # mod user { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/doctests/user.rs")); }

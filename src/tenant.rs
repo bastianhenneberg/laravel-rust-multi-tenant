@@ -1,6 +1,7 @@
 //! The central registry: who the tenants are, and at which hosts they answer.
 
 use laravel::crypt::Encrypted;
+use laravel::db;
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -180,6 +181,18 @@ impl Tenant {
                 .map(|domain| domain.host))
         })
         .await
+    }
+
+    /// Waits until no other transaction changes the primary host or, through the console, a setting of the tenant `id`,
+    /// and keeps others waiting until the caller's transaction on the central connection ends: what it reads now is
+    /// what it replaces. Not the lock of the tenant's row, which an application may write to on another connection
+    /// while it sets a setting, and would wait for this transaction forever.
+    pub(crate) async fn take_turn(id: i64) -> laravel::Result<()> {
+        let key = format!("laravel-rust-multi-tenant change {id}");
+        db::query!("SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))")
+            .statement()
+            .await?;
+        Ok(())
     }
 
     /// The tenant with this id, from the central database.

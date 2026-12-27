@@ -306,6 +306,7 @@ impl TenantDomain {
             let host = host.clone();
             async move {
                 db::transaction(async |_| {
+                    Tenant::take_turn(tenant_id).await?;
                     let proven =
                         db::query!("SELECT verified_at IS NOT NULL FROM tenant_domains WHERE id = {id} FOR UPDATE")
                             .scalar::<bool>()
@@ -564,7 +565,7 @@ async fn miss(domain: &TenantDomain, lapse_after: Duration) -> laravel::Result<V
     if !due {
         return Ok(Verification::Missing);
     }
-    let Some(was_primary) = lapse(id).await? else {
+    let Some(was_primary) = lapse(domain).await? else {
         return Ok(Verification::Missing);
     };
     laravel::report(laravel::Error::msg(format!(
@@ -586,10 +587,12 @@ async fn miss(domain: &TenantDomain, lapse_after: Duration) -> laravel::Result<V
 /// The domain no longer answers, and its tenant's subdomain is primary again if it was. Its claim is dropped
 /// `lapse_after` after `lapsed_at`, unless its record shows again. Whether it was primary, or `None`
 /// when another check lapsed it first.
-async fn lapse(id: i64) -> laravel::Result<Option<bool>> {
+async fn lapse(domain: &TenantDomain) -> laravel::Result<Option<bool>> {
+    let (id, tenant_id) = (domain.id, domain.tenant_id);
     let subdomain = DomainKind::Subdomain.name();
     Box::pin(central(async move {
         db::transaction(async |_| {
+            Tenant::take_turn(tenant_id).await?;
             let was_primary = db::query!(
                 "SELECT is_primary FROM tenant_domains WHERE id = {id} AND verified_at IS NOT NULL FOR UPDATE"
             )
@@ -607,7 +610,7 @@ async fn lapse(id: i64) -> laravel::Result<Option<bool>> {
             if was_primary {
                 db::query!(
                     "UPDATE tenant_domains SET is_primary = true, updated_at = now() \
-                     WHERE tenant_id = (SELECT tenant_id FROM tenant_domains WHERE id = {id}) AND kind = {subdomain}"
+                     WHERE tenant_id = {tenant_id} AND kind = {subdomain}"
                 )
                 .update()
                 .await?;

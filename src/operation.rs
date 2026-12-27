@@ -402,13 +402,15 @@ pub(crate) async fn remove_domain<U: TenantOperator>(
     .await
 }
 
-/// Makes a proven domain the tenant's primary host.
+/// Makes a proven domain the tenant's primary host. The host it takes over from is read in the tenant's turn, so the
+/// note names the one it replaced, also when two people change it at once.
 pub(crate) async fn make_primary<U: TenantOperator>(
     operator: &U,
     tenant: &Tenant,
     domain: &TenantDomain,
 ) -> laravel::Result<()> {
     noting(async {
+        Tenant::take_turn(tenant.id).await?;
         let was = Box::pin(tenant.primary_host()).await?;
         Box::pin(domain.make_primary()).await?;
         operator
@@ -435,19 +437,21 @@ pub(crate) async fn check_domain(domain: &TenantDomain) -> laravel::Result<()> {
 ///
 /// The setting lives in the tenant's database, which no transaction on the central connection reaches: it is noted
 /// first, and the note is undone when setting it fails. It is set and noted even when it has the value already: a call
-/// that runs again, as an MCP tool's after a conflict, finds the value its first run set, whose note was undone.
+/// that runs again, as an MCP tool's after a conflict, finds the value its first run set, whose note was undone. The
+/// value it had is read in the tenant's turn, so two changes through the console at once note what each replaced.
 pub(crate) async fn change_setting<U: TenantOperator>(
     operator: &U,
     tenant: &Tenant,
     name: &str,
     value: &str,
 ) -> laravel::Result<()> {
-    let settings = settings_of(operator, tenant).await?;
-    let setting = settings
-        .iter()
-        .find(|setting| setting.name == name && setting.choices.iter().any(|choice| choice.value == value))
-        .ok_or_else(|| laravel::abort(422))?;
     noting(async {
+        Tenant::take_turn(tenant.id).await?;
+        let settings = Box::pin(settings_of(operator, tenant)).await?;
+        let setting = settings
+            .iter()
+            .find(|setting| setting.name == name && setting.choices.iter().any(|choice| choice.value == value))
+            .ok_or_else(|| laravel::abort(422))?;
         operator
             .noted(TenantChange::of(
                 tenant,

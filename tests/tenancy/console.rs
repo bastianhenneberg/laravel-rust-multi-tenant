@@ -784,7 +784,7 @@ async fn a_tenant_made_meanwhile_isnt_discarded_on_what_was_read_before(app: App
         .json(json!({ "confirmation": "made" }))
         .into_future();
     let (response, (waited, committed)) = tokio::join!(request, async {
-        let waited = until_a_query_waits_for_a_lock(&central.0).await;
+        let waited = until_queries_wait_for_a_lock(&central.0, 1).await;
         (waited, finishing.commit().await)
     });
 
@@ -800,8 +800,86 @@ async fn a_tenant_made_meanwhile_isnt_discarded_on_what_was_read_before(app: App
     Ok(())
 }
 
-/// Whether a query on `database` came to wait for a lock another transaction holds, within 10 seconds.
-async fn until_a_query_waits_for_a_lock(database: &str) -> laravel::Result<bool> {
+/// Two changes through the console at once: `first` is made and waits to be noted when `second` comes. Whether both
+/// waited so.
+async fn at_once(
+    central: &Central,
+    first: laravel::testing::TestRequest,
+    second: laravel::testing::TestRequest,
+) -> laravel::Result<bool> {
+    let other = common::server(&central.0);
+    let mut log = other.begin().await?;
+    log.query(AssertSqlSafe(
+        "LOCK TABLE noted_changes IN ACCESS EXCLUSIVE MODE".to_owned(),
+    ))
+    .statement()
+    .await?;
+
+    let (first, second, waited) = tokio::join!(
+        first.into_future(),
+        async {
+            let waited = until_queries_wait_for_a_lock(&central.0, 1).await;
+            (second.await, waited)
+        },
+        async {
+            let waited = until_queries_wait_for_a_lock(&central.0, 2).await;
+            log.commit().await?;
+            waited
+        }
+    );
+    other.disconnect();
+    first.assert_no_content();
+    second.0.assert_no_content();
+    Ok(second.1? && waited?)
+}
+
+/// The second of two people who make a domain primary at once replaces the first one's, and its note says so.
+#[laravel::test(app = committing)]
+async fn a_primary_host_replaced_at_once_is_noted_as_the_one_it_replaced(app: Application) -> laravel::Result<()> {
+    let central = Central::make(&app).await;
+    let ada = User::operator().await?;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+    let first = custom_domain(&acme, "first.acme.test", true).await;
+    let second = custom_domain(&acme, "second.acme.test", true).await;
+    let make_primary = |domain: &TenantDomain| {
+        json_client(app.put(format!("/admin/tenants/{}/domains/{}/primary", acme.id, domain.id))).acting_as(&ada)
+    };
+
+    let met = at_once(&central, make_primary(&first), make_primary(&second)).await?;
+
+    assert!(met, "the second change waits for the first");
+    let hosts: Vec<_> = noted().await.into_iter().map(|(_, _, old, new)| (old, new)).collect();
+    let (subdomain, first, second) = (Some(format!("acme.{CENTRAL}")), Some(first.host), Some(second.host));
+    assert_eq!(hosts, [(subdomain, first.clone()), (first, second)]);
+    central.drop().await;
+    Ok(())
+}
+
+/// The second of two people who set a setting at once replaces the first one's value, and its note says so.
+#[laravel::test(app = committing)]
+async fn a_setting_replaced_at_once_is_noted_with_the_value_it_replaced(app: Application) -> laravel::Result<()> {
+    let central = Central::make(&app).await;
+    let ada = User::operator().await?;
+    let settings_tenant = TestTenant::at("twice", "twice.example.test", true).await;
+    let set = |value: &str| {
+        json_client(app.put(format!("/admin/tenants/{}/settings/beta", settings_tenant.tenant.id)))
+            .acting_as(&ada)
+            .json(json!({ "value": value }))
+    };
+
+    let met = at_once(&central, set("on"), set("off")).await?;
+
+    assert!(met, "the second change waits for the first");
+    let values: Vec<_> = noted().await.into_iter().map(|(_, _, old, new)| (old, new)).collect();
+    let (on, off) = (Some("on".to_owned()), Some("off".to_owned()));
+    assert_eq!(values, [(off.clone(), on.clone()), (on, off)]);
+    settings_tenant.drop().await;
+    central.drop().await;
+    Ok(())
+}
+
+/// Whether `count` queries on `database` came to wait for locks other transactions hold, within 10 seconds.
+async fn until_queries_wait_for_a_lock(database: &str, count: i64) -> laravel::Result<bool> {
     let watcher = common::server(database);
     let mut waits = false;
     for _ in 0..500 {
@@ -811,7 +889,7 @@ async fn until_a_query_waits_for_a_lock(database: &str) -> laravel::Result<bool>
             ))
             .scalar::<i64>()
             .await?;
-        if waiting.is_some_and(|waiting| waiting > 0) {
+        if waiting.is_some_and(|waiting| waiting >= count) {
             waits = true;
             break;
         }

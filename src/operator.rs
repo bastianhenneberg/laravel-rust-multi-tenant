@@ -50,6 +50,9 @@ pub trait TenantOperator: Authenticatable<Id = i64> + Send + Sync + 'static {
     /// to follow the change goes into a job or `db::after_commit`, which wait for the commit. Its own `db::transaction`
     /// is a savepoint in this one; a write through `outside_transaction()` would be kept even when the change is
     /// undone.
+    ///
+    /// Only the console and its MCP tools call it: the commands, such as `tenants:suspend`, and the package's
+    /// functions, such as [`delete`](crate::delete), change a tenant without a note.
     fn noted(&self, change: TenantChange) -> impl Future<Output = laravel::Result<()>> + Send;
 
     /// The settings of the tenant the console shows, read in the tenant's scope, such as its modules and its theme;
