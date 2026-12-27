@@ -1,4 +1,4 @@
-//! A tenant whose role or database the server made while the reply was lost is made all the same. laravel-rust 0.5
+//! A tenant whose role or database the server made while the reply was lost is made all the same. laravel-rust 0.7
 //! runs a statement once more on a new connection when the old one drops; the second `CREATE` then finds what the
 //! first made.
 //!

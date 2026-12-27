@@ -499,3 +499,42 @@ async fn the_web_server_gets_no_certificate_for_another_spelling_of_a_tenants_ho
     assert_eq!(common::tls_asked(&app, "ACME.CENTRAL.TEST.").await, 200);
     assert_eq!(common::tls_asked(&app, "CENTRAL.TEST.").await, 200);
 }
+
+/// The middleware of the guide's "Error pages in the visitor's language".
+#[middleware]
+async fn in_the_visitors_language(request: Request, next: Next) -> laravel::Result<Response> {
+    let detector = laravel::resolve::<laravel_rust_localization::Detector>().await?;
+    laravel::lang::set_locale(detector.detect(&request).locale.tag());
+
+    Ok(next.run(request).await)
+}
+
+fn with_error_pages_in_two_languages() -> Application {
+    use laravel_rust_localization::LocalizationExt;
+
+    common::configure_with(laravel_rust_multi_tenant::TenancyServiceProvider::new)
+        .with_localization()
+        .with_env("APP_LOCALES", "en,de")
+        .with_middleware(|middleware, _| {
+            middleware.prepend(in_the_visitors_language);
+        })
+        // In place of the application's `errors/404.html`: the crate builds without the framework's templates.
+        .with_errors(|errors, _| {
+            errors.respond(|response, _, _| (response.status(), laravel::lang::get!("Page not found")).into_response());
+        })
+        .refresh_database()
+        .create()
+}
+
+#[laravel::test(app = with_error_pages_in_two_languages)]
+async fn the_error_page_of_a_host_no_tenant_has_is_in_the_visitors_language(app: Application) {
+    for (language, title) in [("de", "Seite nicht gefunden"), ("en", "Page not found")] {
+        app.get("/")
+            .header("host", "nobody.example.test")
+            .header("accept", "text/html")
+            .header("accept-language", language)
+            .await
+            .assert_status(404)
+            .assert_see(title);
+    }
+}

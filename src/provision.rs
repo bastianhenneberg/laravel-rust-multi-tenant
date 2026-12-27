@@ -590,7 +590,7 @@ impl Plan {
                 literal(&mark)
             ))
             .await;
-        // laravel-rust 0.5 runs a statement once more on a new connection when the old one drops: if the role was made
+        // laravel-rust 0.7 runs a statement once more on a new connection when the old one drops: if the role was made
         // before the reply was lost, the second run finds it. The mark tells it from one anyone else made, which is
         // never taken.
         if let Err(reason) = created

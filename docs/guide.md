@@ -1,6 +1,6 @@
 # Requirements
 
-- Laravel for Rust 0.5 with PostgreSQL 16 or later. `DATABASE_URL` names the central database, a URL with the `postgres`
+- Laravel for Rust 0.7 with PostgreSQL 16 or later. `DATABASE_URL` names the central database, a URL with the `postgres`
   scheme.
 - The session, the default cache store, the default queue connection (or `sync`), the feature store and the default
   workflow store on the database, none of them on a connection of its own; `SESSION_DOMAIN` unset; broadcasting `log` or
@@ -36,48 +36,32 @@ the tenant is known.
 ## Error pages in the visitor's language
 
 The tenant is found by the first global middleware, so an unknown host (`404`) or a suspended tenant (`503`) is turned
-away before the application's language middleware runs. The framework renders that refusal's page, `errors/404.html` or
-`errors/503.html`, after all middleware, outside of any language, so the page shows the bare keys of its texts. Place a
-middleware first that renders the refusal itself, in the visitor's language, such as with laravel-rust-localization:
+away before the application's language middleware runs, and its page, `errors/404.html` or `errors/503.html`, comes in
+`APP_LOCALE`. Place a middleware first that sets the visitor's language, such as with laravel-rust-localization:
 
 ```rust,no_run
 use laravel::http::{Next, middleware};
+use laravel::lang;
 use laravel::prelude::*;
-use laravel_rust_localization::{Detector, Scope, Translator};
+use laravel_rust_localization::Detector;
 
-/// The refusal of a host, rendered in the visitor's language.
+/// Sets the visitor's language before the package looks for the tenant.
 #[middleware]
-async fn refusals_in_the_visitors_language(request: Request, next: Next) -> laravel::Result<Response> {
-    let translator = laravel::resolve::<Translator>().await?;
+async fn in_the_visitors_language(request: Request, next: Next) -> laravel::Result<Response> {
     let detector = laravel::resolve::<Detector>().await?;
-    let scope = Scope::new((*translator).clone(), detector.detect(&request).locale)
-        .with_supported(detector.supported().to_vec());
-    let page = !request.expects_json();
-    let response = next.run(request).await;
+    lang::set_locale(detector.detect(&request).locale.tag());
 
-    let status = response.status();
-    let page_name = match status {
-        StatusCode::NOT_FOUND => "errors.404",
-        StatusCode::SERVICE_UNAVAILABLE => "errors.503",
-        _ => return Ok(response),
-    };
-    if !page || response.headers().contains_key("content-type") {
-        return Ok(response);
-    }
-
-    Ok(scope.run(async move { (status, view(page_name, ())).into_response() }).await)
+    Ok(next.run(request).await)
 }
 
 # laravel::Application::configure().with_middleware(|middleware, _| {
 // In `with_middleware`, which runs after the providers: before the package's check.
-middleware.prepend(refusals_in_the_visitors_language);
+middleware.prepend(in_the_visitors_language);
 # });
 ```
 
-The application's `with_middleware` runs after the providers, so `prepend` there puts it before the package's check. A
-refusal comes to it not yet rendered, without a `Content-Type`; a page a route rendered has one and passes. A JSON
-client keeps the framework's answer. The middleware runs for every host, also one that no tenant answers at, so it reads
-no database.
+The application's `with_middleware` runs after the providers, so `prepend` there puts it before the package's check. The
+middleware runs for every host, also one that no tenant answers at, so it reads no database.
 
 # 3. Migrate
 
@@ -140,7 +124,7 @@ This makes the tenant `acme`, ready at `acme.<host of APP_URL>`, in order:
 When a step fails, what this run made is dropped again, and the error names the step; nothing a run didn't make is
 touched. The role bears a comment that says which tenant it was made for (`\du+` in `psql` shows it), and the database
 belongs to that role: by these two a run, its way back and `tenants:discard` know what is the tenant's. A connection
-lost while the role or the database is made doesn't stop the run: laravel-rust 0.5 makes it once more, and finds what
+lost while the role or the database is made doesn't stop the run: laravel-rust 0.7 makes it once more, and finds what
 the first try made. A role or database of that name made by anyone else still stops the run, and stays as it is. The
 steps run in a task of their own, so a caller that stops waiting, as a job past its timeout, doesn't stop them halfway;
 two runs for one tenant never overlap. A process that is killed does stop them: its tenant stays `provisioning`, a new
@@ -440,7 +424,7 @@ With the feature `mcp`, `mcp::tools::<Holder>(area)` hands the same actions to l
 (`tenants_list`, `tenant_show`, `tenant_create`, `tenant_suspend`, `tenant_activate`, `tenant_delete`,
 `tenant_domain_add`, `tenant_domain_remove`, `tenant_domain_primary`, `tenant_domain_check`, `tenant_setting_change`),
 through the same functions, for the same people (`mcp::TenantHolder`): each asks `may_operate_tenants` before it reads
-its arguments, and in a tenant's scope the tools are switched off. It runs on laravel-rust-mcp-access 0.15, which runs a
+its arguments, and in a tenant's scope the tools are switched off. It runs on laravel-rust-mcp-access 0.16, which runs a
 writing call again when the database ends it for a conflict with another: what a tool does is written to the central
 database in the call's transaction, so a call run again does nothing twice, and `tenant_setting_change`, which writes to
 the tenant's database, sets the same value again.
@@ -530,7 +514,7 @@ the role's password from `DATABASE_URL` in its environment, which only the same 
 
 # Framework gaps
 
-Some of what tenants need, Laravel for Rust 0.5 doesn't offer yet. The package stands in for each in one file under
+Some of what tenants need, Laravel for Rust 0.7 doesn't offer yet. The package stands in for each in one file under
 `src/framework_gaps/`, which says what replaces it once the framework does:
 
 | Gap | Stand-in today |

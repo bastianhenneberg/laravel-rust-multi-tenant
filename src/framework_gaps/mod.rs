@@ -1,4 +1,4 @@
-//! Stand-ins for what laravel-rust 0.5 doesn't offer yet. Each file stands in for one wish, says what replaces it once
+//! Stand-ins for what laravel-rust 0.7 doesn't offer yet. Each file stands in for one wish, says what replaces it once
 //! the framework offers it, and is used from one place only, so swapping it back touches that file and that place.
 //!
 //! | Wish | Stand-in | Used from |

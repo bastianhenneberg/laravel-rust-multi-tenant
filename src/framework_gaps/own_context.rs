@@ -14,7 +14,7 @@
 //! A context's `on_finish` callbacks run only for the one that owns its work, which `Context::scope` doesn't: they
 //! would be dropped without a word. So the work runs with [`to_its_end`], as a job's does.
 //!
-//! laravel-rust 0.5 makes such a context only for its own crates, through `laravel_core::context::Internals`, which the
+//! laravel-rust 0.7 makes such a context only for its own crates, through `laravel_core::context::Internals`, which the
 //! `laravel` crate doesn't export; this package reaches it through a dependency on the core crate, `laravel-rust-core`,
 //! of the very version the framework pins. Once laravel-rust offers it, such as `Context::fresh()` or an
 //! `Application::scope` that needs no `Application`, call that here and drop the dependency.
