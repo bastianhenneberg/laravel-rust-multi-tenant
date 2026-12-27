@@ -1,7 +1,7 @@
 {
     "name": "laravel-rust-multi-tenant-checks",
     "private": true,
-    "description": "Only for checking the wording of the pages in this repository; applications get them with the crate and `laravel multi-tenant:ui`.",
+    "description": "Only for checking the pages in this repository; applications get them with the crate and `laravel multi-tenant:ui`.",
     "type": "module",
     "scripts": {
         "test": "vp test",

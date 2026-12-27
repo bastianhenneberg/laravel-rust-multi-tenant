@@ -10,7 +10,11 @@
         "esModuleInterop": true,
         "skipLibCheck": true,
         "forceConsistentCasingInFileNames": true,
-        "types": []
+        "types": [],
+        "paths": {
+            "@/components/ui/*": ["./resources/js/tests/shadcn/*"],
+            "@/wayfinder/*": ["./resources/js/wayfinder/*"]
+        }
     },
-    "include": ["resources/js/vendor/multi-tenant/i18n.ts", "resources/js/tests/**/*.ts", "vite.config.ts"]
+    "include": ["resources/js/**/*.ts", "resources/js/**/*.tsx", "vite.config.ts"]
 }

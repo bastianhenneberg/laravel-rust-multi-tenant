@@ -199,8 +199,7 @@ jobs:
             - name: Unused crates and files
               run: cargo shear --deny-warnings --locked
 
-    # The wording of the pages the crate brings: types, lint, format and its tests. The pages need an application's
-    # components to be checked.
+    # The pages that come with the `ui` feature, against plain stand-ins for an application's shadcn/ui components.
     frontend:
         name: Frontend
         runs-on: ubuntu-latest
