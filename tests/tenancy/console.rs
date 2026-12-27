@@ -22,7 +22,7 @@ use laravel::view::Html;
 
 use laravel_rust_multi_tenant::{
     CheckDomain, DeleteTenant, DiscardTenant, DomainKind, ProvisionTenant, TenancyServiceProvider, Tenant,
-    TenantChange, TenantDomain, TenantOperator, TenantSetting, TenantStatus, current, text,
+    TenantChange, TenantDomain, TenantOperator, TenantSetting, TenantStatus, Verification, current, text,
 };
 
 use crate::common::{self, CENTRAL, TestTenant, as_role, sql, tenant_row};
@@ -1054,6 +1054,53 @@ async fn a_tenant_whose_database_doesnt_answer_still_shows(app: Application) -> 
     let shown = shown.json();
     assert_eq!(shown["tenant"]["slug"], json!("gone"));
     assert_eq!(shown["settings"], json!(null));
+    Ok(())
+}
+
+fn committing_with_dns() -> Application {
+    with_console(common::processes_app("", |provider| {
+        common::provisioning(provider).nameservers([crate::dns::dns().address()])
+    }))
+    .create()
+}
+
+/// A primary domain lapses while another is made primary: neither fails, and the one made primary stays it.
+#[laravel::test(app = committing_with_dns)]
+async fn a_domain_made_primary_while_the_primary_one_lapses_waits_for_it(app: Application) -> laravel::Result<()> {
+    let central = Central::make(&app).await;
+    let acme = tenant_row("acme", TenantStatus::Active).await;
+    let other = custom_domain(&acme, "other.gleich.example", true).await;
+    let shop = custom_domain(&acme, "shop.gleich.example", true).await;
+    shop.make_primary().await?;
+    db::query!("UPDATE tenant_domains SET missing_since = now() - interval '9 days' WHERE id = {shop.id}")
+        .update()
+        .await?;
+    // The lapse hands the primary host back to the subdomain, whose row is held until both changes wait.
+    let holder = common::server(&central.0);
+    let mut held = holder.begin().await?;
+    held.query("SELECT id FROM tenant_domains WHERE kind = 'subdomain' FOR UPDATE")
+        .statement()
+        .await?;
+
+    let (lapsed, made, met) = tokio::join!(
+        shop.verify(),
+        async {
+            let lapsing = until_queries_wait_for_a_lock(&central.0, 1).await;
+            (other.make_primary().await, lapsing)
+        },
+        async {
+            let both = until_queries_wait_for_a_lock(&central.0, 2).await;
+            held.commit().await?;
+            both
+        }
+    );
+    holder.disconnect();
+
+    assert!(made.1? && met?, "the second change waits for the first");
+    assert_eq!(lapsed?, Verification::Lapsed);
+    made.0?;
+    assert_eq!(acme.primary_host().await?.as_deref(), Some("other.gleich.example"));
+    central.drop().await;
     Ok(())
 }
 
