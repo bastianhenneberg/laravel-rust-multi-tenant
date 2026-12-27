@@ -3,6 +3,39 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.9.0 – 2026-12-27
+
+The package runs on laravel-rust 0.7, and a change through the console notes the value it replaced, also when two come
+at once.
+
+### Upgrading
+
+- Upgrade the application to laravel-rust 0.7 first, as its `docs/upgrade.md` describes for 0.6 and 0.7, and raise this
+  dependency to `0.9` in the same step, with `mcp` together with `laravel-rust-mcp-access` 0.16 and
+  `laravel-rust-api-tokens` 0.11.
+- With `ui`, raise `laravel-rust-wayfinder` to `0.6`, run `laravel multi-tenant:ui`, then `laravel wayfinder:generate`.
+- There is no migration of the package's. The new plurals and singulars of laravel-rust 0.6 change none of its names:
+  the tables stay `tenants` and `tenant_domains`, and so do the routes' parameters. If a model of yours reads from
+  another table now, that holds in every tenant's database.
+
+### Changed
+
+- **Breaking:** the package needs `laravel-rust` 0.7, with `ui` `laravel-rust-wayfinder` 0.6 and with `mcp`
+  `laravel-rust-mcp-access` 0.16.
+
+### Fixed
+
+- A change of a tenant's primary host or of a setting through the console waits for another one of the same tenant, and
+  `TenantChange::old` is the value it replaced. Before, two at once could both note the value from before the first, and
+  of two primary hosts made at once the second was refused with `409`. `TenantOperator` is unchanged.
+
+### Documentation
+
+- The guide's middleware for error pages in the visitor's language sets the language and leaves the page to the
+  framework. It is for laravel-rust-localization 0.9 and newer, which no longer has the `Scope` the old one used.
+- The guide says that only the console and its MCP tools call `noted`: the commands, such as `tenants:suspend`, and the
+  package's functions change a tenant without an entry in the application's log.
+
 ## 0.8.1 – 2026-12-26
 
 ### Fixed
