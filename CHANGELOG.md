@@ -3,6 +3,14 @@
 All notable changes to this crate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org).
 
+## 0.9.1 – 2026-12-28
+
+### Changed
+
+- Text in the statements that make, look up and delete tenants is escaped by the framework (`Connection::escape`), so
+  it means the same with `standard_conforming_strings` off. On a server with PostgreSQL's default, on, nothing changes.
+  With it off, a backslash in the reason a dump failed, or in the central database's name, was read as an escape.
+
 ## 0.9.0 – 2026-12-27
 
 The package runs on laravel-rust 0.7, and a change through the console notes the value it replaced, also when two come
