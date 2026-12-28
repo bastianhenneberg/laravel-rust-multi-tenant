@@ -14,7 +14,7 @@ use laravel::queue::{Queueable, job};
 use laravel::time::Dates;
 
 use crate::connection;
-use crate::provision::{Lock, Provisioner, literal, locked, note_failure, quote};
+use crate::provision::{Lock, Provisioner, locked, note_failure, quote};
 use crate::refusal::{Refusal, Refused};
 use crate::scope::central;
 use crate::settings::Settings;
@@ -229,12 +229,14 @@ async fn set_back(provisioner: &Provisioner, tenant: &Tenant) -> Result<(), Stri
     let role = quote(&tenant.db_username);
     act_as_owner(provisioner, &role).await;
     let verifier = postgres_protocol::password::scram_sha_256(tenant.db_password.as_bytes());
+    let user = provisioner
+        .literal(&tenant.db_username)
+        .map_err(|error| error.to_string())?;
     provisioner
         .step(format!(
             "ALTER ROLE {role} PASSWORD '{verifier}'; ALTER ROLE {role} RESET ALL; \
              ALTER ROLE {role} IN DATABASE {database} RESET ALL; \
-             SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = {}",
-            literal(&tenant.db_username)
+             SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = {user}"
         ))
         .await?;
     provisioner

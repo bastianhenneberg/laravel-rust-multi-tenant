@@ -227,6 +227,17 @@ pub fn with_deleting_relative() -> Application {
         .create()
 }
 
+/// [`with_provisioning`] whose deleted tenants would be dumped into [`no_folder`].
+pub fn with_deleting_into_no_folder() -> Application {
+    std::fs::write(no_folder(), "").unwrap();
+    processes_app("", |provider| provisioning(provider).keep_deleted_in(no_folder())).create()
+}
+
+/// A file where [`with_deleting_into_no_folder`] wants a folder, with a quote and a backslash in its name.
+pub fn no_folder() -> PathBuf {
+    std::env::temp_dir().join(format!(r"tenancy-test-{}-it\'s no folder", std::process::id()))
+}
+
 /// The base path of [`with_deleting_relative`]'s application, one for each test program.
 pub fn base_path() -> PathBuf {
     std::env::temp_dir().join(format!("tenancy-test-{}-base", std::process::id()))

@@ -318,18 +318,23 @@ pub async fn discard(slug: &str) -> laravel::Result<()> {
 /// lock asks again for up to [`LOCK_WAIT`], so a caller right after such an end finds the tenant free; one that is
 /// being made or deleted holds its lock far longer.
 async fn lock(settings: &Settings, name: &str) -> laravel::Result<Option<Lock>> {
-    let mut transaction = db::connection(&settings.central)?.begin().await?;
-    let key = literal(&format!("laravel-rust-multi-tenant {name}"));
+    let connection = db::connection(&settings.central)?;
+    let key = connection.escape(format!("laravel-rust-multi-tenant {name}"))?;
+    let mut transaction = connection.begin().await?;
     let asks = LOCK_WAIT.as_millis() / LOCK_ASKED_EVERY.as_millis();
     for asked in 0..=asks {
         let locked = transaction
             .query(AssertSqlSafe(format!(
-                "SELECT pg_try_advisory_xact_lock(hashtextextended({key}, 0))"
+                "SELECT pg_try_advisory_xact_lock(hashtextextended({}, 0))",
+                key.as_str()
             )))
             .scalar::<bool>()
             .await?;
         if locked == Some(true) {
-            return Ok(Some(Lock(Some(transaction))));
+            return Ok(Some(Lock {
+                transaction: Some(transaction),
+                connection,
+            }));
         }
         if asked < asks {
             laravel::task::sleep(LOCK_ASKED_EVERY).await;
@@ -364,7 +369,11 @@ pub(crate) async fn locked<T>(
 /// The lock on a tenant, and the transaction that holds it until a step commits what it changed, or [`locked`] ends it.
 /// What a destructive step decides on is read in it, with the tenant's row locked as well, so nothing changes the
 /// tenant between the reading and the step.
-pub(crate) struct Lock(Option<Transaction<'static>>);
+pub(crate) struct Lock {
+    transaction: Option<Transaction<'static>>,
+    /// The central connection, which writes the literals of the transaction's statements.
+    connection: Connection,
+}
 
 impl Lock {
     /// Whether the tenant is still `provisioning`; its row stays locked until the lock ends.
@@ -375,7 +384,7 @@ impl Lock {
     /// Whether the tenant still has `status`; its row stays locked until the lock ends.
     pub(crate) async fn still(&mut self, id: i64, status: TenantStatus) -> laravel::Result<bool> {
         let found = self
-            .0
+            .transaction
             .as_mut()
             .ok_or_else(ended)?
             .query(AssertSqlSafe(format!(
@@ -388,9 +397,10 @@ impl Lock {
 
     /// Makes the tenant suspended again, with why its deleting failed, and ends the lock with it.
     pub(crate) async fn suspend_again(&mut self, id: i64, failure: &str) -> laravel::Result<()> {
-        let failure = literal(failure);
+        let failure = self.connection.escape(failure)?;
         self.commit(&[format!(
-            "UPDATE tenants SET status = 'suspended', failure = {failure}, updated_at = now() WHERE id = {id}"
+            "UPDATE tenants SET status = 'suspended', failure = {}, updated_at = now() WHERE id = {id}",
+            failure.as_str()
         )])
         .await
     }
@@ -414,7 +424,7 @@ impl Lock {
 
     /// Runs `statements` in the lock's transaction and commits them, which ends the lock; when one fails, none is kept.
     async fn commit(&mut self, statements: &[String]) -> laravel::Result<()> {
-        let mut transaction = self.0.take().ok_or_else(ended)?;
+        let mut transaction = self.transaction.take().ok_or_else(ended)?;
         for statement in statements {
             if let Err(error) = transaction.query(AssertSqlSafe(statement.clone())).statement().await {
                 rolled_back(transaction).await;
@@ -426,7 +436,7 @@ impl Lock {
 
     /// Ends the lock, unless a step ended it already.
     async fn end(&mut self) {
-        if let Some(transaction) = self.0.take() {
+        if let Some(transaction) = self.transaction.take() {
             rolled_back(transaction).await;
         }
     }
@@ -587,7 +597,7 @@ impl Plan {
             .step(format!(
                 "CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS \
                  PASSWORD '{verifier}'; COMMENT ON ROLE {role} IS {}",
-                literal(&mark)
+                provisioner.literal(&mark)?
             ))
             .await;
         // laravel-rust 0.7 runs a statement once more on a new connection when the old one drops: if the role was made
@@ -923,7 +933,7 @@ impl Provisioner {
                 "SELECT string_agg(datname, ', ' ORDER BY datname) FROM pg_database \
                  WHERE datname IN ({}, 'postgres', 'template1') AND datallowconn \
                  AND has_database_privilege('public', oid, 'CONNECT')",
-                literal(central)
+                self.literal(central)?
             )))
             .scalar::<Option<String>>()
             .await?;
@@ -945,7 +955,7 @@ impl Provisioner {
             .0
             .query(AssertSqlSafe(format!(
                 "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {})",
-                literal(role)
+                self.literal(role)?
             )))
             .scalar::<bool>()
             .await?;
@@ -959,8 +969,8 @@ impl Provisioner {
             .query(AssertSqlSafe(format!(
                 "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {} \
                  AND shobj_description(oid, 'pg_authid') = {})",
-                literal(role),
-                literal(mark)
+                self.literal(role)?,
+                self.literal(mark)?
             )))
             .scalar::<bool>()
             .await?;
@@ -973,7 +983,7 @@ impl Provisioner {
             .0
             .query(AssertSqlSafe(format!(
                 "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = {})",
-                literal(database)
+                self.literal(database)?
             )))
             .scalar::<bool>()
             .await?;
@@ -986,12 +996,17 @@ impl Provisioner {
             .0
             .query(AssertSqlSafe(format!(
                 "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = {} AND pg_get_userbyid(datdba) = {})",
-                literal(database),
-                literal(role)
+                self.literal(database)?,
+                self.literal(role)?
             )))
             .scalar::<bool>()
             .await?;
         Ok(owned == Some(true))
+    }
+
+    /// `text` as a string literal the server reads as `text`, whatever its `standard_conforming_strings` says.
+    pub(crate) fn literal(&self, text: &str) -> laravel::Result<String> {
+        Ok(self.0.escape(text)?.as_str().to_owned())
     }
 
     /// Runs one statement that can't run in a transaction, as `CREATE DATABASE`; why it failed, in the database's
@@ -1058,11 +1073,6 @@ fn decoded(part: &str) -> String {
 /// `name` as a quoted PostgreSQL identifier.
 pub(crate) fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-/// `text` as a PostgreSQL string literal.
-pub(crate) fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
 }
 
 /// Runs the application with `arguments` in the tenant's process; why it failed, when that is known.
@@ -1242,6 +1252,8 @@ async fn discard_command(
 
 #[cfg(test)]
 mod tests {
+    use laravel::testing::prelude::*;
+
     use super::*;
 
     fn settings() -> Settings {
@@ -1337,9 +1349,47 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_literal_has_its_quotes_doubled() {
-        assert_eq!(literal("it's"), "'it''s'");
+    fn application() -> Application {
+        Application::configure()
+            // Not the crate's own directory, whose `lang` the application would read as its own.
+            .for_testing(concat!(env!("CARGO_MANIFEST_DIR"), "/tests"))
+            .create()
+    }
+
+    #[laravel::test(app = application)]
+    async fn a_name_with_a_quote_and_a_backslash_is_found_however_the_server_reads_strings(_app: Application) {
+        let name = r"tenancy_literal_it\'s \\ ''here";
+        let mark = r"made for it\'s \\ ''here";
+        let quoted = quote(name);
+        let server = std::env::var("DATABASE_URL").expect("the tests need DATABASE_URL");
+        for conforming in ["on", "off"] {
+            let connection = db::manager()
+                .connect(ConnectionConfig::new(server.clone()).max_connections(1))
+                .unwrap();
+            let provisioner = Provisioner(connection);
+            for statement in [
+                format!("SET standard_conforming_strings = {conforming}"),
+                // What a run that failed left behind.
+                format!("DROP DATABASE IF EXISTS {quoted}"),
+                format!("DROP ROLE IF EXISTS {quoted}"),
+                format!("CREATE ROLE {quoted}"),
+                format!("COMMENT ON ROLE {quoted} IS {}", provisioner.literal(mark).unwrap()),
+                format!("CREATE DATABASE {quoted} OWNER {quoted}"),
+            ] {
+                provisioner.step(statement).await.unwrap();
+            }
+
+            assert!(provisioner.role_exists(name).await.unwrap(), "{conforming}");
+            assert!(provisioner.has_role(name, mark).await.unwrap(), "{conforming}");
+            assert!(!provisioner.has_role(name, "another's").await.unwrap(), "{conforming}");
+            assert!(provisioner.database_exists(name).await.unwrap(), "{conforming}");
+            assert!(provisioner.owns(name, name).await.unwrap(), "{conforming}");
+            let open = provisioner.refuse_open_databases(name).await.unwrap_err().to_string();
+            assert!(open.contains(name), "{conforming}: {open}");
+
+            provisioner.step(format!("DROP DATABASE {quoted}")).await.unwrap();
+            provisioner.step(format!("DROP ROLE {quoted}")).await.unwrap();
+        }
     }
 
     #[test]

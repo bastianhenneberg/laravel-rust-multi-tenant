@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use laravel::db::AssertSqlSafe;
+use laravel::db::{self, AssertSqlSafe};
 use laravel::event::{self, Dispatcher, Event};
 use laravel::process::Process;
 use laravel::testing::prelude::*;
@@ -154,6 +154,35 @@ async fn a_tenant_whose_dump_fails_is_suspended_again_with_why_and_nothing_dropp
     assert_eq!((provisioning.databases().await, provisioning.roles().await), (1, 1));
     assert!(dumps_of("undumped").is_empty(), "no half dump is left");
     events.assert_not_dispatched::<TenantDeleted>();
+    provisioning.drop().await;
+}
+
+/// The central database reads a backslash in a plain string as an escape here, so the failure's own would end it early.
+#[laravel::test(app = common::with_deleting_into_no_folder)]
+async fn why_a_dump_failed_is_kept_word_for_word_however_the_server_reads_strings(app: Application) {
+    let provisioning = Provisioning::make(&app).await;
+    // `ALTER DATABASE` counts for the sessions after it.
+    let central = db::default_connection().unwrap();
+    let set = "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET standard_conforming_strings = off', \
+               current_database()); END $$";
+    common::sql(&central, set.to_owned()).await;
+    central.disconnect();
+    let setting = central
+        .query("SHOW standard_conforming_strings")
+        .scalar::<String>()
+        .await;
+    assert_eq!(setting.unwrap().as_deref(), Some("off"));
+    suspended(&app, "worded").await;
+
+    let refused = laravel_rust_multi_tenant::delete("worded", "worded").await;
+
+    assert_eq!(refused.unwrap_err().status(), 500);
+    let worded = tenant("worded").await;
+    assert_eq!(worded.status, TenantStatus::Suspended);
+    let failure = worded.failure.expect("why it failed");
+    let folder = common::no_folder();
+    assert!(failure.contains(&*folder.to_string_lossy()), "{failure}");
+    std::fs::remove_file(folder).unwrap();
     provisioning.drop().await;
 }
 
