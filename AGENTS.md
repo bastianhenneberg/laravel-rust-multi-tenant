@@ -25,9 +25,10 @@ database.
 - Format: `cargo fmt --all`
 - Docs: `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features laravel-rust/database-postgres --locked`
 - Package: `cargo package --locked --features laravel-rust/database-postgres`
+- Features: `scripts/check-features.sh` lints the library with every combination of them, as CI's job Features does.
 - Dependencies: `cargo deny check`; `scripts/deny-like-ci.sh` runs it as CI does (needs Docker).
-- CI's Rust: `scripts/rust-like-ci.sh` runs the Rust job with the Rust CI pins (`.github/rust-version`), in Docker, with
-  a PostgreSQL of its own. Run it on a clean checkout: `cargo package` refuses uncommitted changes.
+- CI's Rust: `scripts/rust-like-ci.sh` runs the Rust and Features jobs with the Rust CI pins (`.github/rust-version`),
+  in Docker, with a PostgreSQL of its own. Run it on a clean checkout: `cargo package` refuses uncommitted changes.
 
 ## Skills
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Runs the steps of CI's Rust job with the Rust it uses, .github/rust-version, in Docker, against a Postgres 18 of its
-# own as CI's service. The local toolchain may be another one, and a newer clippy finds what an older one doesn't.
-# `scripts/rust-like-ci.sh 1.102.0` tries another version, as before raising .github/rust-version. Run it on a clean
-# checkout: `cargo package` refuses uncommitted changes. The Rust comes from rustup on the image rust:1, and the image
-# with it is kept: Docker Hub may get the image of a release only days after it.
+# Runs the steps of CI's Rust and Features jobs with the Rust they use, .github/rust-version, in Docker, against a
+# Postgres 18 of its own as CI's service. The local toolchain may be another one, and a newer clippy finds what an
+# older one doesn't. `scripts/rust-like-ci.sh 1.102.0` tries another version, as before raising .github/rust-version.
+# Run it on a clean checkout: `cargo package` refuses uncommitted changes. The Rust comes from rustup on the image
+# rust:1, and the image with it is kept: Docker Hub may get the image of a release only days after it.
 #
 # Downloads and builds are kept in ~/.cache/laravel-rust-multi-tenant-ci/<version>, owned by you; delete the folder
 # to free the space. The database is kept in memory and removed at the end, with its network.
@@ -55,10 +55,12 @@ docker run --rm --network "$run" --user "$(id -u):$(id -g)" \
         step cargo shear --deny-warnings --locked
         step cargo fmt --all --check
         step cargo clippy --all-targets --all-features --locked -- -D warnings
+        step scripts/check-features.sh
         step cargo test --all-features --locked
         # The crate without its optional features, as an application without Inertia or MCP gets it.
         step cargo clippy --all-targets --locked -- -D warnings
         step cargo test --locked
         RUSTDOCFLAGS="-D warnings" step cargo doc --no-deps --all-features --features laravel-rust/database-postgres --locked
+        step cargo package --locked --features laravel-rust/database-postgres
         step cargo package --locked --all-features --features laravel-rust/database-postgres
     '
