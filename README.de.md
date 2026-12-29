@@ -71,12 +71,12 @@ bietet.
 ## Warum dieses Paket und nicht laravel-rust-tenancy
 
 Auf crates.io gibt es weitere Crates für Mandanten mit Laravel for Rust. Am nächsten kommt diesem
-[`laravel-rust-tenancy`](https://crates.io/crates/laravel-rust-tenancy), Ende 2026 als Beta: ebenfalls eine Datenbank
-je Mandant, auf PostgreSQL und MySQL auf Wunsch mit eigener Rolle. Es läuft auch auf SQLite, findet den Mandanten auch
-über Pfad oder Header, trennt Dateien und Broadcasts je Mandant und bringt Backups, Anmelden als anderer Benutzer und
-Einstellungen je Mandant mit. [`laravel-tenanted`](https://crates.io/crates/laravel-tenanted) geht von SQLite-Dateien
-aus und nimmt den Mandanten aus der Session, für eine Anmeldung, die zwischen Organisationen wechselt. Nimm eines
-davon, wenn du etwas davon brauchst: Dieses Paket hat nichts davon.
+[`laravel-rust-tenancy`](https://crates.io/crates/laravel-rust-tenancy), Ende 2026 als Beta: ebenfalls eine Datenbank je
+Mandant, auf PostgreSQL und MySQL auf Wunsch mit eigener Rolle. Es läuft auch auf SQLite, findet den Mandanten auch über
+Pfad oder Header, trennt Dateien und Broadcasts je Mandant und bringt Backups, Anmelden als anderer Benutzer und
+gespeicherte Einstellungen je Mandant mit. [`laravel-tenanted`](https://crates.io/crates/laravel-tenanted) geht von
+SQLite-Dateien aus und nimmt den Mandanten aus der Session, für eine Anmeldung, die zwischen Organisationen wechselt.
+Nimm eines davon, wenn du etwas davon brauchst: Dieses Paket hat nichts davon.
 
 Dieses Paket kann weniger und ist dabei strenger. Es läuft nur auf PostgreSQL, und jeder Mandant hat immer seine
 eigene Rolle, sodass eine Abfrage, die am Scope vorbeirutscht, trotzdem keinen anderen Mandanten liest. Es startet

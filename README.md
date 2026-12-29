@@ -69,7 +69,7 @@ run, their own domains, deletion, workers and what the framework doesn't offer y
 Other tenancy crates for Laravel for Rust are on crates.io. Closest to this one is
 [`laravel-rust-tenancy`](https://crates.io/crates/laravel-rust-tenancy), in beta at the end of 2026: a database per
 tenant too, on PostgreSQL and MySQL with a role of its own if you turn that on. It also runs on SQLite, finds the
-tenant by path or header as well, keeps files and broadcasts per tenant, and brings backups, impersonation and
+tenant by path or header as well, keeps files and broadcasts per tenant, and brings backups, impersonation and stored
 settings per tenant. [`laravel-tenanted`](https://crates.io/crates/laravel-tenanted) starts from SQLite files and
 picks the tenant from the session, for one login that switches between organizations. Take one of them if you need any
 of that: this package has none of it.
