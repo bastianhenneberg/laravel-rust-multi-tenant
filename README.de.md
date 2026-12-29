@@ -68,17 +68,22 @@ Die [Anleitung auf docs.rs](https://docs.rs/laravel-rust-multi-tenant) richtet d
 Englisch) und sagt, wie Mandanten laufen, ihre eigenen Domains, das Löschen, die Worker und was das Framework noch nicht
 bietet.
 
-## Warum dieses Paket und nicht laravel-tenanted
+## Warum dieses Paket und nicht laravel-rust-tenancy
 
-Auf crates.io gibt es weitere Crates für Mandanten mit Laravel for Rust, darunter
-[`laravel-tenanted`](https://crates.io/crates/laravel-tenanted). Es läuft auf SQLite, PostgreSQL oder
-MySQL, findet den Mandanten über Session, Pfad, Subdomain oder Header und hält Dateien je Mandant. Nimm es, wenn du
-eine andere Datenbank als PostgreSQL brauchst, Mandanten nicht am Host erkennen willst oder Dateien je Mandant
-brauchst: Dieses Paket hat nichts davon.
+Auf crates.io gibt es weitere Crates für Mandanten mit Laravel for Rust. Am nächsten kommt diesem
+[`laravel-rust-tenancy`](https://crates.io/crates/laravel-rust-tenancy), Ende 2026 als Beta: ebenfalls eine Datenbank
+je Mandant, auf PostgreSQL und MySQL auf Wunsch mit eigener Rolle. Es läuft auch auf SQLite, findet den Mandanten auch
+über Pfad oder Header, trennt Dateien und Broadcasts je Mandant und bringt Backups, Anmelden als anderer Benutzer und
+Einstellungen je Mandant mit. [`laravel-tenanted`](https://crates.io/crates/laravel-tenanted) geht von SQLite-Dateien
+aus und nimmt den Mandanten aus der Session, für eine Anmeldung, die zwischen Organisationen wechselt. Nimm eines
+davon, wenn du etwas davon brauchst: Dieses Paket hat nichts davon.
 
-Dieses Paket geht einen anderen Weg: nur PostgreSQL, eine Datenbankrolle je Mandant, sodass eine Abfrage, die am Scope
-vorbeirutscht, trotzdem keinen anderen Mandanten liest, kein Start mit einem Speicher, den Mandanten teilen würden, und
-eigene Domains der Kunden mit Zertifikaten bei Bedarf.
+Dieses Paket kann weniger und ist dabei strenger. Es läuft nur auf PostgreSQL, und jeder Mandant hat immer seine
+eigene Rolle, sodass eine Abfrage, die am Scope vorbeirutscht, trotzdem keinen anderen Mandanten liest. Es startet
+nicht, solange sich Mandanten den Speicher von Sitzungen, Cache, Queue oder Feature-Schaltern teilen würden; um
+Dateien kümmert sich die Anwendung. Und es bringt mit, was der Betrieb für Kunden braucht: ihre eigenen Domains,
+belegt durch einen DNS-Eintrag und mit Zertifikaten bei Bedarf, und Mandanten anlegen, sperren und löschen auf Seiten
+und mit MCP-Werkzeugen, nicht nur in der Konsole.
 
 Manches, was Mandanten brauchen, bietet Laravel for Rust 0.7 noch nicht. Das Paket springt für jede Lücke in einer Datei
 unter `src/framework_gaps/` ein, und eine davon nutzt einen Typ aus dem Core-Crate des Frameworks,

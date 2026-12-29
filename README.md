@@ -64,17 +64,21 @@ TENANCY_PROVISION_DATABASE_URL=postgres://tenancy_provisioner:...@db.example.com
 The [guide on docs.rs](https://docs.rs/laravel-rust-multi-tenant) sets the server up step by step and says how tenants
 run, their own domains, deletion, workers and what the framework doesn't offer yet.
 
-## Why this and not laravel-tenanted
+## Why this and not laravel-rust-tenancy
 
-Other tenancy crates for Laravel for Rust are on crates.io, among them
-[`laravel-tenanted`](https://crates.io/crates/laravel-tenanted). It runs on SQLite, PostgreSQL or MySQL,
-finds the tenant by session, path, subdomain or header, and keeps files per tenant. Take it if you need
-another database than PostgreSQL, tenants chosen by something other than the host, or files per tenant: this package
-has none of them.
+Other tenancy crates for Laravel for Rust are on crates.io. Closest to this one is
+[`laravel-rust-tenancy`](https://crates.io/crates/laravel-rust-tenancy), in beta at the end of 2026: a database per
+tenant too, on PostgreSQL and MySQL with a role of its own if you turn that on. It also runs on SQLite, finds the
+tenant by path or header as well, keeps files and broadcasts per tenant, and brings backups, impersonation and
+settings per tenant. [`laravel-tenanted`](https://crates.io/crates/laravel-tenanted) starts from SQLite files and
+picks the tenant from the session, for one login that switches between organizations. Take one of them if you need any
+of that: this package has none of it.
 
-This package goes another way: PostgreSQL only, a database role per tenant so that a query that slipped past the scope
-still can't read another tenant, a refusal to start with any store tenants would share, and customers' own domains with
-on-demand certificates.
+This package does less and is stricter about it. It runs on PostgreSQL only, and every tenant always has its own role,
+so a query that slipped past the scope still can't read another tenant. It refuses to start while tenants would share
+the store of sessions, the cache, the queue or the feature flags; files are up to the application. And it brings what
+running tenants for customers takes: their own domains, proven by a DNS record and with on-demand certificates, and
+making, suspending and deleting tenants from pages and MCP tools as well as the console.
 
 Some of what tenants need, Laravel for Rust 0.7 doesn't offer yet. The package stands in for each gap in one file under
 `src/framework_gaps/`, and one of them uses a type of the framework's core crate, `laravel-rust-core`, that the
