@@ -19,8 +19,8 @@ updates:
           interval: weekly
           day: monday
       ignore:
-          # vite-plus pins the one version of its core that the `vite` alias in package.json must name: raised alone, the
-          # build fails. Both are raised by hand, together.
+          # vite-plus pins the one version of its core that the `vite` alias in package.json must name: raised alone,
+          # the build fails. Both are raised by hand, together.
           - dependency-name: 'vite-plus'
           - dependency-name: '@voidzero-dev/vite-plus-core'
       groups:
